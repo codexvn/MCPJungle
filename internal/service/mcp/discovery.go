@@ -99,23 +99,85 @@ type ServerToolSummary struct {
 	ToolCount   int64  `json:"tool_count" gorm:"column:tool_count"`
 }
 
+// discoveryToolScope limits discovery-mode listings and execution to the
+// canonical tools selected by a tool group. A nil scope preserves the
+// unrestricted global discovery endpoint.
+type discoveryToolScope struct {
+	allowedTools map[string]struct{}
+}
+
+func newDiscoveryToolScope(toolNames []string) *discoveryToolScope {
+	allowed := make(map[string]struct{}, len(toolNames))
+	for _, name := range toolNames {
+		if name = strings.TrimSpace(name); name != "" {
+			allowed[name] = struct{}{}
+		}
+	}
+	return &discoveryToolScope{allowedTools: allowed}
+}
+
+func (s *discoveryToolScope) allows(toolName string) bool {
+	if s == nil {
+		return true
+	}
+	_, ok := s.allowedTools[toolName]
+	return ok
+}
+
+// NewToolGroupDiscoveryMCPServer creates a discovery-mode MCP server scoped to
+// the effective tools of a tool group. The returned server exposes the same
+// three meta-tools as global discovery mode, but all discovery and execution
+// operations remain restricted to allowedToolNames.
+func (m *MCPService) NewToolGroupDiscoveryMCPServer(
+	groupName string, allowedToolNames []string,
+) (*server.MCPServer, error) {
+	scope := newDiscoveryToolScope(allowedToolNames)
+	if len(scope.allowedTools) == 0 {
+		return nil, fmt.Errorf("tool group %q has no enabled tools for discovery mode", groupName)
+	}
+
+	summaries, err := m.discoveryScopedServerSummaries(scope)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load tool group discovery summaries: %w", err)
+	}
+
+	discoveryServer := newNamedDiscoveryMCPServer(
+		fmt.Sprintf("MCPJungle discovery proxy for tool group: %s", groupName),
+		buildDiscoveryInstructions(summaries),
+	)
+	m.initDiscoveryToolsWithScope(discoveryServer, scope)
+	return discoveryServer, nil
+}
+
 // newDiscoveryMCPServer creates the MCP server that serves discovery-mode clients.
 //
 // Tool list-change notifications are disabled because the fixed meta-tool set never
 // changes during the process lifetime. The handshake instructions carry the server
 // overview so a model knows which groups exist without calling any tool.
 func newDiscoveryMCPServer(instructions string) *server.MCPServer {
+	return newNamedDiscoveryMCPServer(discoveryMcpServerName, instructions)
+}
+
+func newNamedDiscoveryMCPServer(name, instructions string) *server.MCPServer {
 	return server.NewMCPServer(
-		discoveryMcpServerName,
+		name,
 		version.GetVersion(),
 		server.WithToolCapabilities(false),
 		server.WithInstructions(instructions),
 	)
 }
 
-// initDiscoveryTools registers the fixed discovery meta-tools on the discovery MCP server.
+// initDiscoveryTools registers the fixed discovery meta-tools on the global discovery MCP server.
 func (m *MCPService) initDiscoveryTools() {
-	m.discoveryMcpProxyServer.AddTool(
+	m.initDiscoveryToolsWithScope(m.discoveryMcpProxyServer, nil)
+}
+
+// initDiscoveryToolsWithScope registers the fixed discovery meta-tools on an MCP
+// server and applies the optional tool-group allow-list to every meta-tool.
+func (m *MCPService) initDiscoveryToolsWithScope(
+	discoveryServer *server.MCPServer, scope *discoveryToolScope,
+) {
+	discoveryServer.AddTool(
 		mcp.NewTool(
 			metaToolDiscoverTools,
 			mcp.WithDescription(discoverToolsDescription),
@@ -130,9 +192,11 @@ func (m *MCPService) initDiscoveryTools() {
 				mcp.Enum(discoveryFormatSignatures, discoveryFormatSchema),
 			),
 		),
-		m.discoveryDiscoverToolsHandler,
+		func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return m.discoveryDiscoverToolsHandlerWithScope(ctx, request, scope)
+		},
 	)
-	m.discoveryMcpProxyServer.AddTool(
+	discoveryServer.AddTool(
 		mcp.NewTool(
 			metaToolGetToolSchema,
 			mcp.WithDescription(getToolSchemaDescription),
@@ -141,9 +205,11 @@ func (m *MCPService) initDiscoveryTools() {
 				mcp.Description(`Canonical tool name in the form "server__tool".`),
 			),
 		),
-		m.discoveryGetToolSchemaHandler,
+		func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return m.discoveryGetToolSchemaHandlerWithScope(ctx, request, scope)
+		},
 	)
-	m.discoveryMcpProxyServer.AddTool(
+	discoveryServer.AddTool(
 		mcp.NewTool(
 			metaToolExecuteTool,
 			mcp.WithDescription(executeToolDescription),
@@ -157,13 +223,22 @@ func (m *MCPService) initDiscoveryTools() {
 				mcp.AdditionalProperties(true),
 			),
 		),
-		m.discoveryExecuteToolHandler,
+		func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return m.discoveryExecuteToolHandlerWithScope(ctx, request, scope)
+		},
 	)
 }
 
-// discoveryDiscoverToolsHandler lists either the server overview or one server's tool signatures.
+// discoveryDiscoverToolsHandler serves unrestricted global discovery mode.
 func (m *MCPService) discoveryDiscoverToolsHandler(
 	ctx context.Context, request mcp.CallToolRequest,
+) (*mcp.CallToolResult, error) {
+	return m.discoveryDiscoverToolsHandlerWithScope(ctx, request, nil)
+}
+
+// discoveryDiscoverToolsHandlerWithScope lists either the scoped server overview or one server's tool signatures.
+func (m *MCPService) discoveryDiscoverToolsHandlerWithScope(
+	ctx context.Context, request mcp.CallToolRequest, scope *discoveryToolScope,
 ) (*mcp.CallToolResult, error) {
 	domain := strings.TrimSpace(request.GetString("domain", ""))
 	format := strings.TrimSpace(request.GetString("format", discoveryFormatSignatures))
@@ -172,14 +247,16 @@ func (m *MCPService) discoveryDiscoverToolsHandler(
 	}
 
 	if domain == "" {
-		return m.discoveryListDomainsResult(ctx), nil
+		return m.discoveryListDomainsResult(ctx, scope), nil
 	}
-	return m.discoveryListServerToolsResult(ctx, domain, format), nil
+	return m.discoveryListServerToolsResult(ctx, domain, format, scope), nil
 }
 
 // discoveryListDomainsResult returns the server overview visible to the caller.
-func (m *MCPService) discoveryListDomainsResult(ctx context.Context) *mcp.CallToolResult {
-	summaries, err := m.ListServerSummaries()
+func (m *MCPService) discoveryListDomainsResult(
+	ctx context.Context, scope *discoveryToolScope,
+) *mcp.CallToolResult {
+	summaries, err := m.discoveryScopedServerSummaries(scope)
 	if err != nil {
 		return discoveryErrorResult(
 			discoveryErrInternal,
@@ -203,13 +280,13 @@ func (m *MCPService) discoveryListDomainsResult(ctx context.Context) *mcp.CallTo
 
 // discoveryListServerToolsResult returns the tools of one server as signatures or JSON entries.
 func (m *MCPService) discoveryListServerToolsResult(
-	ctx context.Context, domain, format string,
+	ctx context.Context, domain, format string, scope *discoveryToolScope,
 ) *mcp.CallToolResult {
 	// Servers the caller cannot access are reported as not found, mirroring the
 	// invisibility of unauthorized tools in the eager proxy's tools/list.
 	srv, err := m.GetMcpServer(domain)
 	if err != nil || !srv.Enabled || !clientHasServerAccess(ctx, domain) {
-		return m.discoveryDomainNotFoundResult(ctx, domain)
+		return m.discoveryDomainNotFoundResult(ctx, domain, scope)
 	}
 
 	tools, err := m.ListToolsByServer(domain)
@@ -223,7 +300,7 @@ func (m *MCPService) discoveryListServerToolsResult(
 
 	enabled := make([]model.Tool, 0, len(tools))
 	for _, t := range tools {
-		if t.Enabled {
+		if t.Enabled && scope.allows(t.Name) {
 			enabled = append(enabled, t)
 		}
 	}
@@ -257,14 +334,23 @@ func (m *MCPService) discoveryListServerToolsResult(
 func (m *MCPService) discoveryGetToolSchemaHandler(
 	ctx context.Context, request mcp.CallToolRequest,
 ) (*mcp.CallToolResult, error) {
+	return m.discoveryGetToolSchemaHandlerWithScope(ctx, request, nil)
+}
+
+func (m *MCPService) discoveryGetToolSchemaHandlerWithScope(
+	ctx context.Context, request mcp.CallToolRequest, scope *discoveryToolScope,
+) (*mcp.CallToolResult, error) {
 	name := strings.TrimSpace(request.GetString("tool_name", ""))
 	if name == "" {
 		return discoveryErrorResult(discoveryErrInvalidArguments, "tool_name is required", nil), nil
 	}
+	if !scope.allows(name) {
+		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
+	}
 
 	serverName, _, ok := splitServerToolName(name)
 	if !ok {
-		return m.discoveryToolNotFoundResult(ctx, name), nil
+		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
 	}
 	if err := authorizeProxyServerAccess(ctx, serverName); err != nil {
 		return discoveryErrorResult(discoveryErrForbidden, err.Error(), nil), nil
@@ -272,11 +358,11 @@ func (m *MCPService) discoveryGetToolSchemaHandler(
 
 	tool, err := m.GetTool(name)
 	if err != nil || !tool.Enabled {
-		return m.discoveryToolNotFoundResult(ctx, name), nil
+		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
 	}
 	server, err := m.GetMcpServer(serverName)
 	if err != nil || !server.Enabled {
-		return m.discoveryToolNotFoundResult(ctx, name), nil
+		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
 	}
 
 	var parameters any = map[string]any{"type": "object"}
@@ -296,14 +382,23 @@ func (m *MCPService) discoveryGetToolSchemaHandler(
 func (m *MCPService) discoveryExecuteToolHandler(
 	ctx context.Context, request mcp.CallToolRequest,
 ) (*mcp.CallToolResult, error) {
+	return m.discoveryExecuteToolHandlerWithScope(ctx, request, nil)
+}
+
+func (m *MCPService) discoveryExecuteToolHandlerWithScope(
+	ctx context.Context, request mcp.CallToolRequest, scope *discoveryToolScope,
+) (*mcp.CallToolResult, error) {
 	name := strings.TrimSpace(request.GetString("tool_name", ""))
 	if name == "" {
 		return discoveryErrorResult(discoveryErrInvalidArguments, "tool_name is required", nil), nil
 	}
+	if !scope.allows(name) {
+		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
+	}
 
 	serverName, _, ok := splitServerToolName(name)
 	if !ok {
-		return m.discoveryToolNotFoundResult(ctx, name), nil
+		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
 	}
 	if err := authorizeProxyServerAccess(ctx, serverName); err != nil {
 		return discoveryErrorResult(discoveryErrForbidden, err.Error(), nil), nil
@@ -311,11 +406,11 @@ func (m *MCPService) discoveryExecuteToolHandler(
 
 	tool, err := m.GetTool(name)
 	if err != nil || !tool.Enabled {
-		return m.discoveryToolNotFoundResult(ctx, name), nil
+		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
 	}
 	server, err := m.GetMcpServer(serverName)
 	if err != nil || !server.Enabled {
-		return m.discoveryToolNotFoundResult(ctx, name), nil
+		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
 	}
 
 	args, _ := request.GetArguments()["arguments"].(map[string]any)
@@ -337,10 +432,10 @@ func (m *MCPService) discoveryExecuteToolHandler(
 // discoveryDomainNotFoundResult reports an unknown or disabled server and lists
 // the servers the caller can access.
 func (m *MCPService) discoveryDomainNotFoundResult(
-	ctx context.Context, domain string,
+	ctx context.Context, domain string, scope *discoveryToolScope,
 ) *mcp.CallToolResult {
 	available := []string{}
-	if summaries, err := m.ListServerSummaries(); err == nil {
+	if summaries, err := m.discoveryScopedServerSummaries(scope); err == nil {
 		for _, s := range filterServerSummariesByAccess(ctx, summaries) {
 			available = append(available, s.Name)
 		}
@@ -358,22 +453,24 @@ func (m *MCPService) discoveryDomainNotFoundResult(
 // discoveryToolNotFoundResult reports an unknown or disabled tool with similar
 // names the caller can try instead.
 func (m *MCPService) discoveryToolNotFoundResult(
-	ctx context.Context, name string,
+	ctx context.Context, name string, scope *discoveryToolScope,
 ) *mcp.CallToolResult {
 	return discoveryErrorResult(
 		discoveryErrToolNotFound,
 		fmt.Sprintf("MCP tool %q is not available", name),
 		map[string]any{
 			"tool_name":   name,
-			"suggestions": m.suggestToolNames(ctx, name),
+			"suggestions": m.suggestToolNames(ctx, name, scope),
 		},
 	)
 }
 
 // suggestToolNames returns up to maxDiscoverySuggestions tool names similar to
 // the requested name, restricted to tools the caller can access.
-func (m *MCPService) suggestToolNames(ctx context.Context, name string) []string {
-	summaries, err := m.ListServerSummaries()
+func (m *MCPService) suggestToolNames(
+	ctx context.Context, name string, scope *discoveryToolScope,
+) []string {
+	summaries, err := m.discoveryScopedServerSummaries(scope)
 	if err != nil {
 		return nil
 	}
@@ -398,7 +495,7 @@ func (m *MCPService) suggestToolNames(ctx context.Context, name string) []string
 			continue
 		}
 		serverName, _, ok := splitServerToolName(t.Name)
-		if !ok || !enabledServers[serverName] || !clientHasServerAccess(ctx, serverName) {
+		if !ok || !enabledServers[serverName] || !scope.allows(t.Name) || !clientHasServerAccess(ctx, serverName) {
 			continue
 		}
 		score := similarityRatio(lowered, strings.ToLower(t.Name))
@@ -447,6 +544,47 @@ func filterServerSummariesByAccess(
 		}
 	}
 	return visible
+}
+
+// discoveryScopedServerSummaries returns enabled servers visible to a discovery
+// scope and counts only the tools allowed by that scope. It deliberately does
+// not apply the enterprise client access filter because it also runs while the
+// server handshake is built, before a request context exists. Each handler
+// applies the client access filter afterward.
+func (m *MCPService) discoveryScopedServerSummaries(
+	scope *discoveryToolScope,
+) ([]ServerToolSummary, error) {
+	summaries, err := m.ListServerSummaries()
+	if err != nil {
+		return nil, err
+	}
+	if scope == nil {
+		return summaries, nil
+	}
+
+	counts := make(map[string]int64, len(summaries))
+	for toolName := range scope.allowedTools {
+		tool, err := m.GetTool(toolName)
+		if err != nil || !tool.Enabled {
+			continue
+		}
+		serverName, _, ok := splitServerToolName(tool.Name)
+		if !ok {
+			continue
+		}
+		counts[serverName]++
+	}
+
+	scoped := make([]ServerToolSummary, 0, len(counts))
+	for _, summary := range summaries {
+		count := counts[summary.Name]
+		if count == 0 {
+			continue
+		}
+		summary.ToolCount = count
+		scoped = append(scoped, summary)
+	}
+	return scoped, nil
 }
 
 func clientHasServerAccess(ctx context.Context, serverName string) bool {
