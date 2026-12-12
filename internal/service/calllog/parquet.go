@@ -36,6 +36,7 @@ type ArchiveCallRow struct {
 	ServerName    string `parquet:"server_name,dict"`
 	ToolName      string `parquet:"tool_name,dict"`
 	CanonicalName string `parquet:"canonical_name,optional"`
+	Description   string `parquet:"description,optional"`
 	Transport     string `parquet:"transport,dict,optional"`
 	ClientName    string `parquet:"client_name,dict"`
 	ClientVersion string `parquet:"client_version,dict,optional"`
@@ -74,6 +75,7 @@ type ArchiveSummaryRow struct {
 	ServerName      string `parquet:"server_name,dict"`
 	ToolName        string `parquet:"tool_name,dict"`
 	CanonicalName   string `parquet:"canonical_name,optional"`
+	Description     string `parquet:"description,optional"`
 	Transport       string `parquet:"transport,dict,optional"`
 	ClientName      string `parquet:"client_name,dict"`
 	ClientVersion   string `parquet:"client_version,dict,optional"`
@@ -120,6 +122,7 @@ func archiveRowFromModel(m *model.ToolCallLog) ArchiveCallRow {
 		ServerName:    m.ServerName,
 		ToolName:      m.ToolName,
 		CanonicalName: m.CanonicalName,
+		Description:   m.Description,
 		Transport:     m.Transport,
 		ClientName:    m.ClientName,
 		ClientVersion: m.ClientVersion,
@@ -156,6 +159,7 @@ func summaryFromArchiveSummary(r ArchiveSummaryRow, fileName string) types.Dashb
 		ServerName:      r.ServerName,
 		ToolName:        r.ToolName,
 		CanonicalName:   r.CanonicalName,
+		Description:     r.Description,
 		Transport:       r.Transport,
 		ClientName:      r.ClientName,
 		ClientVersion:   r.ClientVersion,
@@ -204,6 +208,7 @@ func detailFromArchiveRow(r ArchiveCallRow, fileName string) *types.DashboardToo
 			ServerName:      r.ServerName,
 			ToolName:        r.ToolName,
 			CanonicalName:   r.CanonicalName,
+			Description:     r.Description,
 			Transport:       r.Transport,
 			ClientName:      r.ClientName,
 			ClientVersion:   r.ClientVersion,

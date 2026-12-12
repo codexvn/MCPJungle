@@ -17,6 +17,7 @@ interface ClientCredentialsTabProps {
   connectOriginInput: string;
   connectTarget: string;
   connectMode: "discovery" | "eager";
+  connectExplain: "off" | "write" | "all";
   activeMcpUrl: string;
   activeOAuthMetadataUrl: string;
   bearerConfigJSON: string;
@@ -32,6 +33,7 @@ interface ClientCredentialsTabProps {
   onSelectConnectOrigin: (origin: string) => void;
   onConnectTargetChange: (target: string) => void;
   onConnectModeChange: (mode: "discovery" | "eager") => void;
+  onConnectExplainChange: (mode: "off" | "write" | "all") => void;
   onDismissBearerReveal: () => void;
   onDismissOAuthReveal: () => void;
   onOpenGrantsTab: () => void;
@@ -54,6 +56,7 @@ export function ClientCredentialsTab({
   connectOriginInput,
   connectTarget,
   connectMode,
+  connectExplain,
   activeMcpUrl,
   activeOAuthMetadataUrl,
   bearerConfigJSON,
@@ -69,6 +72,7 @@ export function ClientCredentialsTab({
   onSelectConnectOrigin,
   onConnectTargetChange,
   onConnectModeChange,
+  onConnectExplainChange,
   onDismissBearerReveal,
   onDismissOAuthReveal,
   onOpenGrantsTab,
@@ -172,6 +176,41 @@ export function ClientCredentialsTab({
               Eager
             </button>
           </div>
+
+          {connectMode === "discovery" ? (
+            <div className="clients-explain-group">
+              <span className="clients-explain-label">Explain</span>
+              <div className="logs-view-toggle" role="group" aria-label="Discovery execute intent description mode">
+                <button
+                  aria-pressed={connectExplain === "off"}
+                  className={`logs-view-toggle-btn ${connectExplain === "off" ? "is-active" : ""}`}
+                  onClick={() => onConnectExplainChange("off")}
+                  title="Do not require a call description parameter"
+                  type="button"
+                >
+                  Off
+                </button>
+                <button
+                  aria-pressed={connectExplain === "write"}
+                  className={`logs-view-toggle-btn ${connectExplain === "write" ? "is-active" : ""}`}
+                  onClick={() => onConnectExplainChange("write")}
+                  title="Require description on execute_tool (mutating/unannotated calls)"
+                  type="button"
+                >
+                  Write
+                </button>
+                <button
+                  aria-pressed={connectExplain === "all"}
+                  className={`logs-view-toggle-btn ${connectExplain === "all" ? "is-active" : ""}`}
+                  onClick={() => onConnectExplainChange("all")}
+                  title="Require description on both execute_tool and execute_readonly_tool"
+                  type="button"
+                >
+                  All
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         <div className="clients-oauth-cred-grid">

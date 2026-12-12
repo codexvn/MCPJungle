@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mcpjungle/mcpjungle/internal/service/mcp"
 )
 
 const (
@@ -14,12 +15,26 @@ const (
 	// discoveryModeQueryValue is the value that routes a request to the
 	// discovery-mode MCP server.
 	discoveryModeQueryValue = "discovery"
+
+	// discoveryExplainQueryKey opts into requiring a human-readable `description`
+	// parameter on discovery execute meta-tools (`write` | `all`, with `1`/`true` -> `write`).
+	discoveryExplainQueryKey = "explain"
 )
 
 // isDiscoveryModeRequest reports whether the client asked for discovery mode on
 // the MCP proxy endpoint.
 func isDiscoveryModeRequest(c *gin.Context) bool {
 	return c.Query(discoveryModeQueryKey) == discoveryModeQueryValue
+}
+
+// applyDiscoveryExplainContext attaches the requested discovery explain mode (if any)
+// to the request context so tools/list dynamically augments execute meta-tool schemas.
+func applyDiscoveryExplainContext(c *gin.Context) {
+	mode := mcp.ParseDiscoveryExplainMode(c.Query(discoveryExplainQueryKey))
+	if mode == mcp.DiscoveryExplainOff {
+		return
+	}
+	c.Request = c.Request.WithContext(mcp.WithDiscoveryExplainMode(c.Request.Context(), mode))
 }
 
 // mcpProxyDispatchHandler routes MCP proxy requests to the discovery-mode server
@@ -29,6 +44,7 @@ func isDiscoveryModeRequest(c *gin.Context) bool {
 func (s *Server) mcpProxyDispatchHandler(eager http.Handler) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if isDiscoveryModeRequest(c) {
+			applyDiscoveryExplainContext(c)
 			s.discoveryMu.RLock()
 			h := s.discoveryMcpHandler
 			s.discoveryMu.RUnlock()
@@ -48,6 +64,7 @@ func (s *Server) mcpProxyDispatchHandler(eager http.Handler) gin.HandlerFunc {
 func (s *Server) sseProxyDispatchHandler(eager http.Handler) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if isDiscoveryModeRequest(c) {
+			applyDiscoveryExplainContext(c)
 			s.discoveryMu.RLock()
 			h := s.discoverySseHandler
 			s.discoveryMu.RUnlock()
@@ -62,6 +79,7 @@ func (s *Server) sseProxyDispatchHandler(eager http.Handler) gin.HandlerFunc {
 
 func (s *Server) discoverySseMessageDispatchHandler() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		applyDiscoveryExplainContext(c)
 		s.discoveryMu.RLock()
 		h := s.discoverySseMessageHandler
 		s.discoveryMu.RUnlock()

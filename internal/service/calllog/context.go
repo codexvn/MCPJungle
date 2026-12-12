@@ -13,6 +13,7 @@ type ctxKey int
 const (
 	requestMetaCtxKey ctxKey = iota
 	callKindCtxKey
+	callDescriptionCtxKey
 )
 
 // RequestMeta carries inbound HTTP and MCP protocol metadata extracted at the gateway edge.
@@ -64,6 +65,26 @@ func CallKindFromContext(ctx context.Context) string {
 		return kind
 	}
 	return "tool"
+}
+
+// WithCallDescription attaches a human-readable call intent description to ctx.
+func WithCallDescription(ctx context.Context, description string) context.Context {
+	description = strings.TrimSpace(description)
+	if description == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, callDescriptionCtxKey, description)
+}
+
+// CallDescriptionFromContext returns the call intent description attached to ctx.
+func CallDescriptionFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if desc, ok := ctx.Value(callDescriptionCtxKey).(string); ok {
+		return desc
+	}
+	return ""
 }
 
 var sensitiveHeaderNames = map[string]struct{}{

@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mcpjungle/mcpjungle/internal/model"
+	"github.com/mcpjungle/mcpjungle/internal/service/calllog"
 	"github.com/mcpjungle/mcpjungle/internal/telemetry"
 	"gorm.io/datatypes"
 	"gorm.io/driver/sqlite"
@@ -827,4 +830,138 @@ func TestDiscoveryProxy_ConcurrentRebuildAndRefreshCatalog(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestParseDiscoveryExplainMode(t *testing.T) {
+	cases := map[string]DiscoveryExplainMode{
+		"":      DiscoveryExplainOff,
+		"off":   DiscoveryExplainOff,
+		"0":     DiscoveryExplainOff,
+		"false": DiscoveryExplainOff,
+		"write": DiscoveryExplainWrite,
+		"WRITE": DiscoveryExplainWrite,
+		"1":     DiscoveryExplainWrite,
+		"true":  DiscoveryExplainWrite,
+		"all":   DiscoveryExplainAll,
+		" ALL ": DiscoveryExplainAll,
+	}
+	for raw, want := range cases {
+		if got := ParseDiscoveryExplainMode(raw); got != want {
+			t.Errorf("ParseDiscoveryExplainMode(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestDiscoveryExplainToolFilter_DynamicPerRequestWithoutMutatingBase(t *testing.T) {
+	db := setupDiscoveryTestDB(t)
+	if err := db.AutoMigrate(&model.ServerConfig{}); err != nil {
+		t.Fatalf("failed to migrate ServerConfig: %v", err)
+	}
+	seedDiscoveryFixture(t, db)
+	svc := newDiscoveryTestService(t, db)
+	ds, err := svc.RebuildGlobalDiscoveryProxy()
+	if err != nil {
+		t.Fatalf("RebuildGlobalDiscoveryProxy error = %v", err)
+	}
+
+	listWithMode := func(mode DiscoveryExplainMode) map[string]mcp.Tool {
+		ctx := WithDiscoveryExplainMode(context.Background(), mode)
+		c, err := mcpclient.NewInProcessClient(ds)
+		if err != nil {
+			t.Fatalf("NewInProcessClient error = %v", err)
+		}
+		if err := c.Start(ctx); err != nil {
+			t.Fatalf("client.Start error = %v", err)
+		}
+		defer func() { _ = c.Close() }()
+		if _, err := c.Initialize(ctx, mcp.InitializeRequest{
+			Params: mcp.InitializeParams{
+				ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
+				ClientInfo:      mcp.Implementation{Name: "test", Version: "1.0"},
+			},
+		}); err != nil {
+			t.Fatalf("Initialize error = %v", err)
+		}
+		listed, err := c.ListTools(ctx, mcp.ListToolsRequest{})
+		if err != nil {
+			t.Fatalf("ListTools error = %v", err)
+		}
+		byName := make(map[string]mcp.Tool, len(listed.Tools))
+		for _, tool := range listed.Tools {
+			byName[tool.Name] = tool
+		}
+		return byName
+	}
+
+	hasDesc := func(tool mcp.Tool) bool {
+		_, inProps := tool.InputSchema.Properties["description"]
+		return inProps && slices.Contains(tool.InputSchema.Required, "description")
+	}
+
+	// 1. explain=write injects description ONLY on execute_tool.
+	writeTools := listWithMode(DiscoveryExplainWrite)
+	if !hasDesc(writeTools[metaToolExecuteTool]) {
+		t.Fatalf("explain=write must require description on execute_tool")
+	}
+	if hasDesc(writeTools[metaToolExecuteReadOnlyTool]) {
+		t.Fatalf("explain=write must NOT require description on execute_readonly_tool")
+	}
+
+	// 2. explain=all injects description on BOTH execute_tool and execute_readonly_tool.
+	allTools := listWithMode(DiscoveryExplainAll)
+	if !hasDesc(allTools[metaToolExecuteTool]) || !hasDesc(allTools[metaToolExecuteReadOnlyTool]) {
+		t.Fatalf("explain=all must require description on both execute_tool and execute_readonly_tool")
+	}
+
+	// 3. explain=off still sees clean base schemas (no mutation leaked).
+	offTools := listWithMode(DiscoveryExplainOff)
+	if hasDesc(offTools[metaToolExecuteTool]) || hasDesc(offTools[metaToolExecuteReadOnlyTool]) {
+		t.Fatalf("explain=off must NOT expose description on execute meta-tools")
+	}
+}
+
+func TestDiscoveryExecute_RecordsCallDescriptionInCallLog(t *testing.T) {
+	db := setupDiscoveryTestDB(t)
+	if err := db.AutoMigrate(&model.ToolCallLog{}); err != nil {
+		t.Fatalf("failed to migrate ToolCallLog: %v", err)
+	}
+	seedDiscoveryFixture(t, db)
+	callLogSvc, err := calllog.NewService(calllog.Config{
+		DB:         db,
+		ArchiveDir: filepath.Join(t.TempDir(), "archives"),
+	})
+	if err != nil {
+		t.Fatalf("calllog.NewService error = %v", err)
+	}
+	t.Cleanup(callLogSvc.Shutdown)
+
+	svc := newDiscoveryTestService(t, db)
+	svc.callLogService = callLogSvc
+
+	// Calling execute_readonly_tool on a non-readonly tool fails closed, and should still persist description in call log.
+	res, err := svc.discoveryExecuteReadOnlyToolHandler(
+		devModeContext(),
+		newDiscoveryCallRequest(map[string]any{
+			"tool_name":   "jira__create_issue",
+			"description": "创建一条测试工单",
+			"arguments":   map[string]any{},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("handler error = %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected error result for non-readonly tool")
+	}
+
+	logs, err := callLogSvc.QueryHotLogs(calllog.LogQuery{Page: 1, PageSize: 10})
+	if err != nil {
+		t.Fatalf("QueryHotLogs error = %v", err)
+	}
+	if len(logs.Items) != 1 {
+		t.Fatalf("expected 1 call log entry, got %d", len(logs.Items))
+	}
+	if logs.Items[0].Description != "创建一条测试工单" {
+		t.Fatalf("expected call log description %q, got %q", "创建一条测试工单", logs.Items[0].Description)
+	}
 }

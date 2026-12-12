@@ -15,6 +15,7 @@ type DashboardToolCallSummary struct {
 	ServerName    string    `json:"server_name"`
 	ToolName      string    `json:"tool_name"`
 	CanonicalName string    `json:"canonical_name,omitempty"`
+	Description   string    `json:"description,omitempty"`
 	Transport     string    `json:"transport,omitempty"`
 	ClientName    string    `json:"client_name"`
 	ClientVersion string    `json:"client_version,omitempty"`
