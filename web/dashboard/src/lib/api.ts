@@ -7,11 +7,14 @@ import type {
   DashboardLogArchivesResponse,
   DashboardLogListResponse,
   DashboardMcpClient,
+  DashboardMcpClientOAuthResponse,
   DashboardMcpClientsResponse,
   DashboardMcpClientWithToken,
+  DashboardOAuthGrantsResponse,
   DashboardOAuthSessionResponse,
   DashboardOverviewResponse,
   DashboardPromptsResponse,
+  DashboardProvisionClientOAuthInput,
   DashboardRegisterServerInput,
   DashboardRegisterServerResponse,
   DashboardResourcesResponse,
@@ -173,6 +176,58 @@ export const api = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(accessToken ? { access_token: accessToken } : {}),
+      },
+    ),
+  provisionClientOAuth: (name: string, body: DashboardProvisionClientOAuthInput = {}) =>
+    requestJSON<DashboardMcpClientOAuthResponse>(
+      `/api/dashboard/clients/${encodeURIComponent(name)}/oauth`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+  disableClientOAuth: (name: string) =>
+    requestJSON<DashboardMcpClient>(
+      `/api/dashboard/clients/${encodeURIComponent(name)}/oauth`,
+      {
+        method: "DELETE",
+      },
+    ),
+  createClientOAuthSecret: (name: string, label?: string) =>
+    requestJSON<DashboardMcpClientOAuthResponse>(
+      `/api/dashboard/clients/${encodeURIComponent(name)}/oauth/secrets`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(label ? { label } : {}),
+      },
+    ),
+  deleteClientOAuthSecret: (name: string, secretId: number) =>
+    requestJSON<DashboardMcpClient>(
+      `/api/dashboard/clients/${encodeURIComponent(name)}/oauth/secrets/${encodeURIComponent(String(secretId))}`,
+      {
+        method: "DELETE",
+      },
+    ),
+  revokeClientOAuthTokens: (name: string) =>
+    requestJSON<{ revoked: number }>(
+      `/api/dashboard/clients/${encodeURIComponent(name)}/oauth/revoke-tokens`,
+      {
+        method: "POST",
+      },
+    ),
+  oauthGrants: () =>
+    requestJSON<DashboardOAuthGrantsResponse>("/api/dashboard/oauth/grants"),
+  clientOAuthGrants: (name: string) =>
+    requestJSON<DashboardOAuthGrantsResponse>(
+      `/api/dashboard/clients/${encodeURIComponent(name)}/oauth/grants`,
+    ),
+  revokeClientOAuthGrant: (name: string, familyId: string) =>
+    requestJSON<{ revoked: number; family_id: string }>(
+      `/api/dashboard/clients/${encodeURIComponent(name)}/oauth/grants/${encodeURIComponent(familyId)}`,
+      {
+        method: "DELETE",
       },
     ),
   deleteClient: (name: string) =>

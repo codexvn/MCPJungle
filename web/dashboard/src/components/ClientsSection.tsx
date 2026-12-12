@@ -2,305 +2,485 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type {
   DashboardMcpClient,
+  DashboardMcpClientOAuthResponse,
   DashboardMcpClientWithToken,
+  DashboardOAuthGrant,
   DashboardServer,
   DashboardToolGroup,
 } from "@/lib/types";
-import { CopyButton } from "./CopyButton";
-import { SectionCard } from "./SectionCard";
+import { ClientAclPicker } from "./clients/ClientAclPicker";
+import {
+  ClientCreateModal,
+  createEmptyCreateForm,
+  type CreateClientFormState,
+} from "./clients/ClientCreateModal";
+import { ClientCredentialsTab } from "./clients/ClientCredentialsTab";
+import { ClientGrantsPanel, GlobalGrantsTab } from "./clients/ClientGrantsViews";
+import {
+  buildAllowList,
+  formatShortDate,
+  GROUP_ALLOW_PREFIX,
+  loadSavedOrigins,
+  loadStoredConnectOrigin,
+  parseRedirectLines,
+  persistConnectOrigin,
+  persistSavedOrigins,
+  splitAllowList,
+  tryExtractOrigin,
+  type AccessFormState,
+} from "./clients/utils";
 
-const GROUP_ALLOW_PREFIX = "group:";
-
-function formatShortDate(iso?: string) {
-  if (!iso) return "-";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString([], { hour12: false });
-}
-
-interface ClientFormState {
-  mode: "create" | "edit";
-  name: string;
-  description: string;
-  allowAll: boolean;
-  selectedGroups: string[];
-  selectedServers: string[];
-  customServerInput: string;
-  customToken: string;
-}
-
-function createEmptyClientForm(): ClientFormState {
-  return {
-    mode: "create",
-    name: "",
-    description: "",
-    allowAll: false,
-    selectedGroups: [],
-    selectedServers: [],
-    customServerInput: "",
-    customToken: "",
-  };
-}
+type ClientsWorkspaceTab = "clients" | "grants";
+type ManageDrawerTab = "access" | "credentials" | "grants";
 
 export function ClientsSection({
   servers,
   toolGroups,
   primaryEndpoint,
   onFeedback,
+  onClientsChanged,
 }: {
   servers: DashboardServer[];
   toolGroups: DashboardToolGroup[];
   primaryEndpoint: string;
   onFeedback: (tone: "success" | "error", message: string) => void;
+  onClientsChanged?: (clientNames: string[]) => void;
 }) {
-  const [clients, setClients] = useState<DashboardMcpClient[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState("");
-  const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState<ClientFormState>(createEmptyClientForm());
-  const [formError, setFormError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [busyClient, setBusyClient] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ClientsWorkspaceTab>("clients");
 
-  // One-time revealed token after creation or rotation
-  const [issuedClient, setIssuedClient] = useState<DashboardMcpClientWithToken | null>(null);
-  const [snippetMode, setSnippetMode] = useState<"discovery" | "eager" | "group">("discovery");
-  const [snippetGroup, setSnippetGroup] = useState<string>("");
+  const [clients, setClients] = useState<DashboardMcpClient[]>([]);
+  const [clientsLoading, setClientsLoading] = useState(true);
+  const [allGrants, setAllGrants] = useState<DashboardOAuthGrant[]>([]);
+  const [grantsLoaded, setGrantsLoaded] = useState(false);
+  const [grantsLoading, setGrantsLoading] = useState(false);
+
+  const [clientSearch, setClientSearch] = useState("");
+  const [grantSearch, setGrantSearch] = useState("");
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createForm, setCreateForm] = useState<CreateClientFormState>(createEmptyCreateForm());
+  const [createError, setCreateError] = useState("");
+  const [creating, setCreating] = useState(false);
+
+  const [managedClientName, setManagedClientName] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<ManageDrawerTab>("access");
+  const [accessForm, setAccessForm] = useState<AccessFormState>({
+    description: "",
+    allowAll: false,
+    selectedGroups: [],
+    selectedServers: [],
+  });
+  const [accessSaving, setAccessSaving] = useState(false);
+  const [accessError, setAccessError] = useState("");
+
+  const [oauthRedirectText, setOAuthRedirectText] = useState("");
+  const [oauthBusy, setOAuthBusy] = useState(false);
+  const [oauthError, setOAuthError] = useState("");
+  const [newSecretLabel, setNewSecretLabel] = useState("");
+
+  const [connectOriginInput, setConnectOriginInput] = useState<string>(() => loadStoredConnectOrigin());
+  const [savedOrigins, setSavedOrigins] = useState<string[]>(() => loadSavedOrigins());
+  const [connectTarget, setConnectTarget] = useState<string>("global");
+  const [connectMode, setConnectMode] = useState<"discovery" | "eager">("discovery");
+
+  const [issuedBearer, setIssuedBearer] = useState<DashboardMcpClientWithToken | null>(null);
+  const [issuedOAuth, setIssuedOAuth] = useState<DashboardMcpClientOAuthResponse | null>(null);
 
   const loadClients = useCallback(async () => {
-    setLoading(true);
+    setClientsLoading(true);
     try {
       const resp = await api.clients();
-      setClients(resp.clients ?? []);
+      const list = resp.clients ?? [];
+      setClients(list);
+      onClientsChanged?.(list.map((c) => c.name));
     } catch (err) {
       onFeedback("error", err instanceof Error ? err.message : "Failed to load MCP clients");
     } finally {
-      setLoading(false);
+      setClientsLoading(false);
+    }
+  }, [onFeedback, onClientsChanged]);
+
+  const loadAllGrants = useCallback(async () => {
+    setGrantsLoading(true);
+    try {
+      const resp = await api.oauthGrants();
+      setAllGrants(resp.grants ?? []);
+      setGrantsLoaded(true);
+    } catch (err) {
+      onFeedback("error", err instanceof Error ? err.message : "Failed to load OAuth grants");
+    } finally {
+      setGrantsLoading(false);
     }
   }, [onFeedback]);
 
   useEffect(() => {
     void loadClients();
-  }, [loadClients]);
+    void loadAllGrants();
+  }, [loadClients, loadAllGrants]);
 
   useEffect(() => {
-    if (!snippetGroup && toolGroups.length > 0) {
-      setSnippetGroup(toolGroups[0].name);
+    function onKeyDown(ev: KeyboardEvent) {
+      if (ev.key === "Escape") {
+        if (createOpen) {
+          setCreateOpen(false);
+        } else if (managedClientName) {
+          setManagedClientName(null);
+        }
+      }
     }
-  }, [toolGroups, snippetGroup]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [createOpen, managedClientName]);
 
-  const registeredServerNames = useMemo(
-    () => servers.map((s) => s.name).sort(),
-    [servers],
+  const managedClient = useMemo(
+    () => (managedClientName ? clients.find((c) => c.name === managedClientName) ?? null : null),
+    [clients, managedClientName],
   );
 
+  const activeGrantsByClient = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const g of allGrants) {
+      counts.set(g.client_name, (counts.get(g.client_name) ?? 0) + 1);
+    }
+    return counts;
+  }, [allGrants]);
+
+  const managedClientGrants = useMemo(
+    () => (managedClientName ? allGrants.filter((g) => g.client_name === managedClientName) : []),
+    [allGrants, managedClientName],
+  );
+
+  const registeredServerNames = useMemo(() => servers.map((s) => s.name).sort(), [servers]);
+  const allGroupNames = useMemo(() => toolGroups.map((g) => g.name).sort(), [toolGroups]);
+
   const filteredClients = useMemo(() => {
-    const term = filter.trim().toLowerCase();
+    const term = clientSearch.trim().toLowerCase();
     if (!term) return clients;
     return clients.filter(
       (c) =>
         c.name.toLowerCase().includes(term) ||
         c.description.toLowerCase().includes(term) ||
+        (c.oauth_client_id ?? "").toLowerCase().includes(term) ||
         c.allow_list.some((s) => s.toLowerCase().includes(term)) ||
         (c.resolved_servers ?? []).some((s) => s.toLowerCase().includes(term)),
     );
-  }, [clients, filter]);
+  }, [clients, clientSearch]);
 
-  const allServerChoices = useMemo(() => {
-    const merged = new Set<string>(registeredServerNames);
-    for (const s of form.selectedServers) {
-      if (s !== "*" && !s.startsWith(GROUP_ALLOW_PREFIX)) merged.add(s);
-    }
-    return Array.from(merged).sort();
-  }, [registeredServerNames, form.selectedServers]);
+  const filteredGrants = useMemo(() => {
+    const term = grantSearch.trim().toLowerCase();
+    if (!term) return allGrants;
+    return allGrants.filter(
+      (g) =>
+        g.client_name.toLowerCase().includes(term) ||
+        g.family_id.toLowerCase().includes(term) ||
+        (g.resource ?? "").toLowerCase().includes(term) ||
+        (g.client_ip ?? "").toLowerCase().includes(term) ||
+        (g.user_agent ?? "").toLowerCase().includes(term),
+    );
+  }, [allGrants, grantSearch]);
 
-  const allGroupChoices = useMemo(() => {
-    const merged = new Set<string>(toolGroups.map((g) => g.name));
-    for (const g of form.selectedGroups) {
+  const drawerGroupChoices = useMemo(() => {
+    const merged = new Set<string>(allGroupNames);
+    for (const g of accessForm.selectedGroups) {
       if (g) merged.add(g);
     }
     return Array.from(merged).sort();
-  }, [toolGroups, form.selectedGroups]);
+  }, [allGroupNames, accessForm.selectedGroups]);
 
-  function openCreateModal() {
-    setForm(createEmptyClientForm());
-    setFormError("");
-    setModalOpen(true);
-  }
-
-  function openEditModal(client: DashboardMcpClient) {
-    const allowAll = client.allow_list.includes("*");
-    const groups: string[] = [];
-    const specific: string[] = [];
-    for (const entry of client.allow_list) {
-      if (entry === "*") continue;
-      if (entry.startsWith(GROUP_ALLOW_PREFIX)) {
-        const gName = entry.slice(GROUP_ALLOW_PREFIX.length).trim();
-        if (gName && !groups.includes(gName)) groups.push(gName);
-      } else if (!specific.includes(entry)) {
-        specific.push(entry);
-      }
+  const drawerServerChoices = useMemo(() => {
+    const merged = new Set<string>(registeredServerNames);
+    for (const s of accessForm.selectedServers) {
+      if (s !== "*" && !s.startsWith(GROUP_ALLOW_PREFIX)) merged.add(s);
     }
-    setForm({
-      mode: "edit",
-      name: client.name,
-      description: client.description || "",
-      allowAll,
-      selectedGroups: groups,
-      selectedServers: specific,
-      customServerInput: "",
-      customToken: "",
-    });
-    setFormError("");
-    setModalOpen(true);
-  }
+    return Array.from(merged).sort();
+  }, [registeredServerNames, accessForm.selectedServers]);
 
-  function toggleGroupInForm(groupName: string) {
-    setForm((prev) => {
-      const exists = prev.selectedGroups.includes(groupName);
-      return {
-        ...prev,
-        selectedGroups: exists
-          ? prev.selectedGroups.filter((g) => g !== groupName)
-          : [...prev.selectedGroups, groupName],
-      };
-    });
-  }
-
-  function toggleServerInForm(serverName: string) {
-    setForm((prev) => {
-      const exists = prev.selectedServers.includes(serverName);
-      return {
-        ...prev,
-        selectedServers: exists
-          ? prev.selectedServers.filter((s) => s !== serverName)
-          : [...prev.selectedServers, serverName],
-      };
-    });
-  }
-
-  function addCustomServer() {
-    const name = form.customServerInput.trim();
-    if (!name) return;
-    if (name === "*") {
-      setForm((prev) => ({ ...prev, allowAll: true, customServerInput: "" }));
-      return;
-    }
-    if (name.startsWith(GROUP_ALLOW_PREFIX)) {
-      const gName = name.slice(GROUP_ALLOW_PREFIX.length).trim();
-      if (!gName) return;
-      setForm((prev) => ({
-        ...prev,
-        selectedGroups: prev.selectedGroups.includes(gName)
-          ? prev.selectedGroups
-          : [...prev.selectedGroups, gName],
-        customServerInput: "",
-      }));
-      return;
-    }
-    setForm((prev) => ({
-      ...prev,
-      selectedServers: prev.selectedServers.includes(name)
-        ? prev.selectedServers
-        : [...prev.selectedServers, name],
-      customServerInput: "",
-    }));
-  }
-
-  function focusSnippetForClient(client: DashboardMcpClientWithToken) {
-    const boundGroups = client.allow_list
+  function focusConnectTargetForAllowList(allowList: string[]) {
+    const boundGroups = allowList
       .filter((e) => e.startsWith(GROUP_ALLOW_PREFIX))
       .map((e) => e.slice(GROUP_ALLOW_PREFIX.length).trim())
       .filter(Boolean);
-    if (boundGroups.length === 1) {
-      setSnippetMode("group");
-      setSnippetGroup(boundGroups[0]);
-    } else {
-      setSnippetMode("discovery");
+    setConnectTarget(boundGroups.length >= 1 ? `${GROUP_ALLOW_PREFIX}${boundGroups[0]}` : "global");
+    setConnectMode("discovery");
+  }
+
+  function openManageDrawer(client: DashboardMcpClient, tab: ManageDrawerTab = "access") {
+    const split = splitAllowList(client.allow_list);
+    setManagedClientName(client.name);
+    setDrawerTab(tab);
+    setAccessForm({
+      description: client.description || "",
+      allowAll: split.allowAll,
+      selectedGroups: split.groups,
+      selectedServers: split.servers,
+    });
+    setAccessError("");
+    setOAuthRedirectText((client.oauth_redirect_uris ?? []).join("\n"));
+    setOAuthError("");
+    setNewSecretLabel("");
+    focusConnectTargetForAllowList(client.allow_list);
+    if (tab === "grants") {
+      void loadAllGrants();
     }
   }
 
-  async function handleSubmit() {
-    const name = form.name.trim();
+  function openCreateModal() {
+    setCreateForm(createEmptyCreateForm());
+    setCreateError("");
+    setCreateOpen(true);
+  }
+
+  async function handleCreateSubmit() {
+    const name = createForm.name.trim();
     if (!name) {
-      setFormError("Client name is required.");
+      setCreateError("Client name is required.");
       return;
     }
-
-    const allowList = form.allowAll
-      ? ["*"]
-      : [
-          ...form.selectedGroups.map((g) => `${GROUP_ALLOW_PREFIX}${g}`),
-          ...form.selectedServers,
-        ];
-    setFormError("");
-    setSaving(true);
+    setCreateError("");
+    setCreating(true);
     try {
-      if (form.mode === "create") {
-        const created = await api.createClient({
-          name,
-          description: form.description.trim(),
-          allow_list: allowList,
-          access_token: form.customToken.trim() || undefined,
-        });
-        setModalOpen(false);
-        setIssuedClient(created);
-        focusSnippetForClient(created);
-        onFeedback("success", `MCP client "${created.name}" created.`);
-      } else {
-        await api.updateClient(name, {
-          description: form.description.trim(),
-          allow_list: allowList,
-        });
-        setModalOpen(false);
-        onFeedback("success", `MCP client "${name}" updated.`);
-      }
+      const created = await api.createClient({
+        name,
+        description: createForm.description.trim(),
+        allow_list: buildAllowList(createForm),
+        access_token: createForm.customToken.trim() || undefined,
+      });
+      setCreateOpen(false);
+      setIssuedBearer(created);
+      focusConnectTargetForAllowList(created.allow_list);
+      onFeedback("success", `MCP client "${created.name}" created.`);
       await loadClients();
+      openManageDrawer(created, "credentials");
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to save client";
-      setFormError(msg);
+      const msg = err instanceof Error ? err.message : "Failed to create client";
+      setCreateError(msg);
       onFeedback("error", msg);
     } finally {
-      setSaving(false);
+      setCreating(false);
     }
   }
 
-  async function handleRotateToken(client: DashboardMcpClient) {
-    const confirmed = window.confirm(
-      `Rotate access token for "${client.name}"? The existing token will be revoked immediately.`,
-    );
-    if (!confirmed) return;
-    setBusyClient(client.name);
+  async function handleSaveAccess() {
+    if (!managedClient) return;
+    setAccessError("");
+    setAccessSaving(true);
+    try {
+      await api.updateClient(managedClient.name, {
+        description: accessForm.description.trim(),
+        allow_list: buildAllowList(accessForm),
+      });
+      onFeedback("success", `Access rules updated for "${managedClient.name}".`);
+      await loadClients();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to update client access";
+      setAccessError(msg);
+      onFeedback("error", msg);
+    } finally {
+      setAccessSaving(false);
+    }
+  }
+
+  async function handleRotateBearerToken(client: DashboardMcpClient) {
+    if (
+      !window.confirm(
+        `Rotate static Bearer token for "${client.name}"? The previous static token will stop working immediately.`,
+      )
+    ) {
+      return;
+    }
+    setBusyKey(`rotate:${client.name}`);
     try {
       const rotated = await api.rotateClientToken(client.name);
-      setIssuedClient(rotated);
-      focusSnippetForClient(rotated);
-      onFeedback("success", `Access token rotated for "${client.name}".`);
+      setIssuedBearer(rotated);
+      focusConnectTargetForAllowList(rotated.allow_list);
+      onFeedback("success", `Static Bearer token rotated for "${client.name}".`);
       await loadClients();
     } catch (err) {
       onFeedback("error", err instanceof Error ? err.message : "Failed to rotate token");
     } finally {
-      setBusyClient(null);
+      setBusyKey(null);
+    }
+  }
+
+  async function handleSaveOAuth(rotateSecret = false) {
+    if (!managedClient) return;
+    if (
+      rotateSecret &&
+      !window.confirm(
+        `Rotate OAuth client secret for "${managedClient.name}"? All active OAuth grants for this client will be revoked immediately.`,
+      )
+    ) {
+      return;
+    }
+    setOAuthBusy(true);
+    setOAuthError("");
+    try {
+      const payload = rotateSecret
+        ? { rotate_secret: true }
+        : { redirect_uris: parseRedirectLines(oauthRedirectText), rotate_secret: false };
+      const resp = await api.provisionClientOAuth(managedClient.name, payload);
+      if (!rotateSecret) {
+        setOAuthRedirectText((resp.oauth_redirect_uris ?? []).join("\n"));
+      }
+      if (resp.oauth_client_secret) {
+        setIssuedOAuth(resp);
+      }
+      onFeedback(
+        "success",
+        rotateSecret
+          ? `OAuth client secret rotated for "${resp.name}".`
+          : resp.oauth_client_secret
+            ? `OAuth 2.1 enabled for "${resp.name}".`
+            : `OAuth 2.1 redirect URIs updated for "${resp.name}".`,
+      );
+      await Promise.all([loadClients(), loadAllGrants()]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to update OAuth settings";
+      setOAuthError(msg);
+      onFeedback("error", msg);
+    } finally {
+      setOAuthBusy(false);
+    }
+  }
+
+  async function handleAddOAuthSecret() {
+    if (!managedClient) return;
+    setOAuthBusy(true);
+    setOAuthError("");
+    try {
+      const resp = await api.createClientOAuthSecret(managedClient.name, newSecretLabel.trim() || undefined);
+      setNewSecretLabel("");
+      if (resp.oauth_client_secret) {
+        setIssuedOAuth(resp);
+      }
+      onFeedback(
+        "success",
+        `Added new OAuth client secret for "${resp.name}". Existing secrets and grants remain active.`,
+      );
+      await loadClients();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to create OAuth client secret";
+      setOAuthError(msg);
+      onFeedback("error", msg);
+    } finally {
+      setOAuthBusy(false);
+    }
+  }
+
+  async function handleDeleteOAuthSecret(secretId: number, preview: string, label?: string) {
+    if (!managedClient) return;
+    const desc = label ? `"${label}" (${preview})` : preview;
+    if (
+      !window.confirm(
+        `Delete OAuth client secret ${desc} from "${managedClient.name}"? Connectors using other secrets remain unaffected.`,
+      )
+    ) {
+      return;
+    }
+    setBusyKey(`secret:${secretId}`);
+    setOAuthError("");
+    try {
+      await api.deleteClientOAuthSecret(managedClient.name, secretId);
+      onFeedback("success", `Deleted OAuth client secret ${preview}.`);
+      await loadClients();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to delete OAuth client secret";
+      setOAuthError(msg);
+      onFeedback("error", msg);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleDisableOAuth() {
+    if (!managedClient) return;
+    if (
+      !window.confirm(
+        `Disable OAuth 2.1 for "${managedClient.name}"? Its OAuth credentials and active grants will be revoked immediately. Static Bearer token remains unaffected.`,
+      )
+    ) {
+      return;
+    }
+    setOAuthBusy(true);
+    setOAuthError("");
+    try {
+      await api.disableClientOAuth(managedClient.name);
+      if (issuedOAuth?.name === managedClient.name) {
+        setIssuedOAuth(null);
+      }
+      setOAuthRedirectText("");
+      onFeedback("success", `OAuth 2.1 disabled for "${managedClient.name}".`);
+      await Promise.all([loadClients(), loadAllGrants()]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to disable OAuth";
+      setOAuthError(msg);
+      onFeedback("error", msg);
+    } finally {
+      setOAuthBusy(false);
+    }
+  }
+
+  async function handleRevokeSingleGrant(grant: DashboardOAuthGrant) {
+    if (
+      !window.confirm(
+        `Revoke OAuth grant ${grant.family_id} for "${grant.client_name}"? Only this device/session will be disconnected.`,
+      )
+    ) {
+      return;
+    }
+    setBusyKey(`grant:${grant.family_id}`);
+    try {
+      await api.revokeClientOAuthGrant(grant.client_name, grant.family_id);
+      onFeedback("success", `Revoked OAuth grant ${grant.family_id} for "${grant.client_name}".`);
+      await Promise.all([loadClients(), loadAllGrants()]);
+    } catch (err) {
+      onFeedback("error", err instanceof Error ? err.message : "Failed to revoke OAuth grant");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleRevokeAllClientGrants(clientName: string) {
+    if (
+      !window.confirm(
+        `Revoke all active OAuth grants for "${clientName}"? Every OAuth-connected device will need to re-authorize.`,
+      )
+    ) {
+      return;
+    }
+    setBusyKey(`revoke-all:${clientName}`);
+    try {
+      const resp = await api.revokeClientOAuthTokens(clientName);
+      onFeedback("success", `Revoked ${resp.revoked} OAuth token(s) for "${clientName}".`);
+      await Promise.all([loadClients(), loadAllGrants()]);
+    } catch (err) {
+      onFeedback("error", err instanceof Error ? err.message : "Failed to revoke OAuth grants");
+    } finally {
+      setBusyKey(null);
     }
   }
 
   async function handleDeleteClient(client: DashboardMcpClient) {
-    const confirmed = window.confirm(
-      `Delete MCP client "${client.name}"? Its token will be revoked immediately.`,
-    );
-    if (!confirmed) return;
-    setBusyClient(client.name);
+    if (
+      !window.confirm(
+        `Delete MCP client "${client.name}"? Both its static Bearer token and all OAuth grants will be revoked immediately.`,
+      )
+    ) {
+      return;
+    }
+    setBusyKey(`delete:${client.name}`);
     try {
       await api.deleteClient(client.name);
-      if (issuedClient?.name === client.name) {
-        setIssuedClient(null);
-      }
+      if (managedClientName === client.name) setManagedClientName(null);
+      if (issuedBearer?.name === client.name) setIssuedBearer(null);
+      if (issuedOAuth?.name === client.name) setIssuedOAuth(null);
       onFeedback("success", `MCP client "${client.name}" deleted.`);
-      await loadClients();
+      await Promise.all([loadClients(), loadAllGrants()]);
     } catch (err) {
       onFeedback("error", err instanceof Error ? err.message : "Failed to delete client");
     } finally {
-      setBusyClient(null);
+      setBusyKey(null);
     }
   }
 
@@ -312,25 +492,78 @@ export function ClientsSection({
     }
   }, [primaryEndpoint]);
 
-  const issuedEndpointUrl = useMemo(() => {
-    if (snippetMode === "group" && snippetGroup) {
-      return `${baseOrigin}/v0/groups/${encodeURIComponent(snippetGroup)}/mcp?mode=discovery`;
-    }
-    if (snippetMode === "discovery") {
-      return `${baseOrigin}/mcp?mode=discovery`;
-    }
-    return `${baseOrigin}/mcp`;
-  }, [baseOrigin, snippetMode, snippetGroup]);
+  const knownOrigins = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const push = (raw?: string) => {
+      const origin = tryExtractOrigin(raw);
+      if (origin && !seen.has(origin)) {
+        seen.add(origin);
+        ordered.push(origin);
+      }
+    };
+    for (const g of allGrants) push(g.resource);
+    for (const s of savedOrigins) push(s);
+    push(baseOrigin);
+    return ordered;
+  }, [allGrants, savedOrigins, baseOrigin]);
 
-  const issuedConfigJSON = useMemo(() => {
-    if (!issuedClient) return "";
+  const effectiveConnectOrigin = useMemo(
+    () => tryExtractOrigin(connectOriginInput) || knownOrigins[0] || baseOrigin,
+    [connectOriginInput, knownOrigins, baseOrigin],
+  );
+
+  function selectConnectOrigin(origin: string) {
+    setConnectOriginInput(origin);
+    persistConnectOrigin(origin);
+  }
+
+  function handleSaveCurrentOrigin() {
+    const normalized = tryExtractOrigin(connectOriginInput);
+    if (!normalized) {
+      onFeedback("error", "Enter a valid http:// or https:// base URL (e.g. https://gateway.example.com:8443).");
+      return;
+    }
+    selectConnectOrigin(normalized);
+    setSavedOrigins((prev) => {
+      if (prev.includes(normalized)) return prev;
+      const next = [normalized, ...prev];
+      persistSavedOrigins(next);
+      return next;
+    });
+    onFeedback("success", `Saved gateway base URL ${normalized}.`);
+  }
+
+  const activeMcpUrl = useMemo(() => {
+    const suffix = connectMode === "discovery" ? "?mode=discovery" : "";
+    if (connectTarget.startsWith(GROUP_ALLOW_PREFIX)) {
+      const gName = connectTarget.slice(GROUP_ALLOW_PREFIX.length).trim();
+      if (gName) {
+        return `${effectiveConnectOrigin}/v0/groups/${encodeURIComponent(gName)}/mcp${suffix}`;
+      }
+    }
+    return `${effectiveConnectOrigin}/mcp${suffix}`;
+  }, [effectiveConnectOrigin, connectTarget, connectMode]);
+
+  const activeOAuthMetadataUrl = `${effectiveConnectOrigin}/.well-known/oauth-authorization-server`;
+
+  const activeBearerReveal =
+    managedClient && issuedBearer && issuedBearer.name === managedClient.name ? issuedBearer : null;
+  const activeOAuthReveal =
+    managedClient && issuedOAuth && issuedOAuth.name === managedClient.name && issuedOAuth.oauth_client_secret
+      ? issuedOAuth
+      : null;
+
+  const bearerConfigJSON = useMemo(() => {
+    if (!managedClient) return "";
+    const tokenValue = activeBearerReveal ? activeBearerReveal.access_token : "<YOUR_BEARER_TOKEN>";
     return JSON.stringify(
       {
         mcpServers: {
           mcpjungle: {
-            url: issuedEndpointUrl,
+            url: activeMcpUrl,
             headers: {
-              Authorization: `Bearer ${issuedClient.access_token}`,
+              Authorization: `Bearer ${tokenValue}`,
             },
           },
         },
@@ -338,406 +571,409 @@ export function ClientsSection({
       null,
       2,
     );
-  }, [issuedClient, issuedEndpointUrl]);
+  }, [managedClient, activeBearerReveal, activeMcpUrl]);
 
   return (
-    <>
-      {issuedClient ? (
-        <section className="panel clients-token-banner">
-          <div className="clients-token-banner-head">
-            <div>
-              <p className="panel-label">One-time credential</p>
-              <h3>Access token for {issuedClient.name}</h3>
-              <p className="table-secondary">
-                Copy this token now. For security, plaintext tokens are not shown again after you dismiss this card.
-              </p>
-            </div>
-            <button
-              className="secondary-action"
-              onClick={() => setIssuedClient(null)}
-              type="button"
-            >
-              Dismiss
-            </button>
-          </div>
+    <section className="panel logs-workspace clients-workspace">
+      <div className="logs-tabbar">
+        <div className="logs-tabs" role="tablist" aria-label="Clients views">
+          <button
+            aria-selected={activeTab === "clients"}
+            className={`logs-tab ${activeTab === "clients" ? "is-active" : ""}`}
+            onClick={() => {
+              setActiveTab("clients");
+              void Promise.all([loadClients(), loadAllGrants()]);
+            }}
+            role="tab"
+            type="button"
+          >
+            Clients
+            <span className="logs-tab-count">{clients.length}</span>
+          </button>
+          <button
+            aria-selected={activeTab === "grants"}
+            className={`logs-tab ${activeTab === "grants" ? "is-active" : ""}`}
+            onClick={() => {
+              setActiveTab("grants");
+              void loadAllGrants();
+            }}
+            role="tab"
+            type="button"
+          >
+            OAuth Grants
+            <span className="logs-tab-count">{allGrants.length}</span>
+          </button>
+        </div>
 
-          <div className="clients-token-row">
-            <code>{issuedClient.access_token}</code>
-            <CopyButton
-              ariaLabel="Copy access token"
-              title="Copy access token"
-              value={issuedClient.access_token}
-            />
-          </div>
-
-          <div className="clients-snippet-controls">
-            <div className="logs-view-toggle" role="group" aria-label="Client endpoint template">
-              <button
-                aria-pressed={snippetMode === "discovery"}
-                className={`logs-view-toggle-btn ${snippetMode === "discovery" ? "is-active" : ""}`}
-                onClick={() => setSnippetMode("discovery")}
-                type="button"
-              >
-                Discovery (/mcp?mode=discovery)
-              </button>
-              <button
-                aria-pressed={snippetMode === "eager"}
-                className={`logs-view-toggle-btn ${snippetMode === "eager" ? "is-active" : ""}`}
-                onClick={() => setSnippetMode("eager")}
-                type="button"
-              >
-                Eager (/mcp)
-              </button>
-              {toolGroups.length > 0 ? (
-                <button
-                  aria-pressed={snippetMode === "group"}
-                  className={`logs-view-toggle-btn ${snippetMode === "group" ? "is-active" : ""}`}
-                  onClick={() => setSnippetMode("group")}
-                  type="button"
-                >
-                  Tool Group Discovery
-                </button>
-              ) : null}
-            </div>
-
-            {snippetMode === "group" && toolGroups.length > 0 ? (
-              <select
-                aria-label="Tool group for snippet"
-                className="table-filter compact-filter compact-select"
-                onChange={(e) => setSnippetGroup(e.target.value)}
-                value={snippetGroup}
-              >
-                {toolGroups.map((g) => (
-                  <option key={g.name} value={g.name}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
-            ) : null}
-
-            <CopyButton
-              ariaLabel="Copy MCP client config JSON"
-              title="Copy MCP client config JSON"
-              value={issuedConfigJSON}
-            />
-          </div>
-
-          <pre className="schema-code clients-snippet-code">
-            <code>{issuedConfigJSON}</code>
-          </pre>
-        </section>
-      ) : null}
-
-      <SectionCard
-        title="MCP Clients"
-        subtitle="Manage AI client credentials and server access allow-lists"
-        action={
-          <div className="toolbar-cluster">
-            <input
-              className="table-filter compact-filter"
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Search clients or servers"
-              value={filter}
-            />
-            <button className="primary-action" onClick={openCreateModal} type="button">
+        <div className="logs-tabbar-right">
+          {activeTab === "clients" ? (
+            <button className="primary-action logs-compact-btn" onClick={openCreateModal} type="button">
               + Create Client
             </button>
+          ) : (
+            <button
+              className="secondary-action logs-compact-btn"
+              disabled={grantsLoading}
+              onClick={() => void loadAllGrants()}
+              type="button"
+            >
+              {grantsLoading ? "Refreshing..." : "Refresh"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {activeTab === "clients" ? (
+        <div className="logs-calls-pane">
+          <div className="clients-pane-toolbar">
+            <input
+              aria-label="Search MCP clients"
+              className="table-filter compact-filter clients-search-input"
+              onChange={(e) => setClientSearch(e.target.value)}
+              placeholder="Search clients, OAuth client IDs, groups, or servers..."
+              value={clientSearch}
+            />
           </div>
-        }
-      >
-        {loading && clients.length === 0 ? (
-          <p className="empty-inline">Loading MCP clients...</p>
-        ) : filteredClients.length === 0 ? (
-          <p className="empty-inline">
-            {clients.length === 0
-              ? "No MCP clients configured yet. Create a client to issue a scoped Bearer token for your AI agent."
-              : "No clients match your search filter."}
-          </p>
-        ) : (
-          <div className="tools-table-wrap">
-            <table className="data-table compact-table">
-              <thead>
-                <tr>
-                  <th>Client</th>
-                  <th>Allowed Servers</th>
-                  <th>Token</th>
-                  <th>Updated</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredClients.map((client) => {
-                  const hasAll = client.allow_list.includes("*");
-                  const isRowBusy = busyClient === client.name;
-                  return (
-                    <tr key={client.name}>
-                      <td>
-                        <div className="table-primary">{client.name}</div>
-                        <div className="table-secondary">
-                          {client.description || "No description"}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="clients-allow-chips">
-                          {hasAll ? (
-                            <span className="status-badge status-good">All Servers (*)</span>
-                          ) : client.allow_list.length === 0 ? (
-                            <span className="status-badge status-muted">No servers allowed</span>
-                          ) : (
-                            client.allow_list.map((entry) => {
-                              const isGroup = entry.startsWith(GROUP_ALLOW_PREFIX);
-                              return (
-                                <code
-                                  className={isGroup ? "clients-group-chip" : "clients-server-chip"}
-                                  key={entry}
-                                  title={
-                                    isGroup
-                                      ? "Dynamic Tool Group binding (auto-expands servers on each request)"
-                                      : "Direct MCP server allow-list entry"
-                                  }
-                                >
-                                  {entry}
-                                </code>
-                              );
-                            })
-                          )}
-                        </div>
-                        {!hasAll && client.resolved_servers && client.resolved_servers.length > 0 ? (
-                          <div className="table-secondary clients-resolved-line">
-                            Effective servers: <code>{client.resolved_servers.join(", ")}</code>
-                          </div>
-                        ) : null}
-                      </td>
-                      <td>
-                        <code>{client.token_preview || "••••••••"}</code>
-                      </td>
-                      <td className="mono-num">{formatShortDate(client.updated_at)}</td>
-                      <td>
-                        <div className="row-actions">
-                          <button
-                            className="secondary-action"
-                            disabled={isRowBusy}
-                            onClick={() => openEditModal(client)}
-                            type="button"
-                          >
-                            Edit ACL
-                          </button>
-                          <button
-                            className="secondary-action"
-                            disabled={isRowBusy}
-                            onClick={() => void handleRotateToken(client)}
-                            type="button"
-                          >
-                            Rotate Token
-                          </button>
-                          <button
-                            className="danger-action"
-                            disabled={isRowBusy}
-                            onClick={() => void handleDeleteClient(client)}
-                            type="button"
-                          >
-                            Revoke
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </SectionCard>
 
-      {modalOpen ? (
-        <div className="modal-backdrop" onClick={() => setModalOpen(false)} role="presentation">
-          <section className="modal-panel" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <p className="panel-label">MCP Clients</p>
-                <h2>{form.mode === "create" ? "Create MCP Client" : `Edit Client: ${form.name}`}</h2>
-              </div>
-              <button
-                className="secondary-action"
-                onClick={() => setModalOpen(false)}
-                type="button"
-              >
-                Close
-              </button>
-            </div>
-
-            <div className="modal-form">
-              <label className="form-field">
-                <span>Client name</span>
-                <input
-                  className="table-filter form-input"
-                  disabled={form.mode === "edit"}
-                  onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
-                  placeholder="gemini-dev"
-                  value={form.name}
-                />
-              </label>
-
-              <label className="form-field">
-                <span>Description</span>
-                <input
-                  className="table-filter form-input"
-                  onChange={(e) => setForm((prev) => ({ ...prev, description: e.target.value }))}
-                  placeholder="Development agent with access to selected MCP servers"
-                  value={form.description}
-                />
-              </label>
-
-              {form.mode === "create" ? (
-                <label className="form-field">
-                  <span>Custom access token (optional)</span>
-                  <input
-                    className="table-filter form-input"
-                    onChange={(e) => setForm((prev) => ({ ...prev, customToken: e.target.value }))}
-                    placeholder="Leave blank to auto-generate a secure random token"
-                    type="password"
-                    value={form.customToken}
-                  />
-                </label>
-              ) : null}
-
-              <div className="form-field">
-                <span>Server Access Allow-List</span>
-                <label className="clients-checkbox-row clients-allow-all-box">
-                  <input
-                    checked={form.allowAll}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, allowAll: e.target.checked }))
-                    }
-                    type="checkbox"
-                  />
-                  <span>
-                    <strong>Allow all MCP servers (*)</strong> — grants access to all current and future registered servers.
-                  </span>
-                </label>
-
-                {!form.allowAll ? (
-                  <>
-                    {allGroupChoices.length > 0 ? (
-                      <div className="clients-acl-subsection">
-                        <div className="clients-acl-subhead">
-                          <strong>Dynamic Tool Group Bindings (group:&lt;name&gt;)</strong>
-                          <span className="table-secondary">
-                            Auto-follows servers referenced by bound groups on every request
-                          </span>
-                        </div>
-                        <div className="clients-server-grid">
-                          {allGroupChoices.map((groupName) => {
-                            const checked = form.selectedGroups.includes(groupName);
-                            const grp = toolGroups.find((g) => g.name === groupName);
-                            return (
-                              <label
-                                className={`clients-checkbox-row clients-server-option clients-group-option ${checked ? "is-checked" : ""}`}
-                                key={groupName}
-                                title={
-                                  grp
-                                    ? `${grp.tool_count} tools across group "${groupName}"`
-                                    : `Dynamic binding group:${groupName}`
-                                }
-                              >
-                                <input
-                                  checked={checked}
-                                  onChange={() => toggleGroupInForm(groupName)}
-                                  type="checkbox"
-                                />
-                                <code>{`${GROUP_ALLOW_PREFIX}${groupName}`}</code>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ) : null}
-
-                    <div className="clients-acl-subsection">
-                      <div className="clients-acl-subhead">
-                        <strong>Direct MCP Servers</strong>
-                        <span className="table-secondary">Explicit server names</span>
-                      </div>
-                      {allServerChoices.length > 0 ? (
-                        <div className="clients-server-grid">
-                          {allServerChoices.map((srv) => {
-                            const checked = form.selectedServers.includes(srv);
-                            return (
-                              <label
-                                className={`clients-checkbox-row clients-server-option ${checked ? "is-checked" : ""}`}
-                                key={srv}
-                              >
-                                <input
-                                  checked={checked}
-                                  onChange={() => toggleServerInForm(srv)}
-                                  type="checkbox"
-                                />
-                                <code>{srv}</code>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <p className="empty-inline">
-                          No servers registered yet. Add a server name or <code>group:&lt;name&gt;</code> below.
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="clients-custom-add">
-                      <input
-                        className="table-filter form-input"
-                        onChange={(e) =>
-                          setForm((prev) => ({ ...prev, customServerInput: e.target.value }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            addCustomServer();
-                          }
-                        }}
-                        placeholder="Add server name or group:<name>..."
-                        value={form.customServerInput}
-                      />
-                      <button
-                        className="secondary-action"
-                        onClick={addCustomServer}
-                        type="button"
+          {clientsLoading && clients.length === 0 ? (
+            <p className="empty-inline">Loading MCP clients...</p>
+          ) : filteredClients.length === 0 ? (
+            <p className="empty-inline">
+              {clients.length === 0
+                ? "No MCP clients configured yet. Create a client to issue a scoped Bearer token or OAuth 2.1 credentials."
+                : "No clients match your search filter."}
+            </p>
+          ) : (
+            <div className="logs-subtable-wrap">
+              <table className="data-table compact-table">
+                <thead>
+                  <tr>
+                    <th>Client</th>
+                    <th>Access</th>
+                    <th>Auth</th>
+                    <th style={{ width: 170 }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredClients.map((client) => {
+                    const hasAll = client.allow_list.includes("*");
+                    const isDeleting = busyKey === `delete:${client.name}`;
+                    const isSelected = managedClientName === client.name;
+                    const activeGrantCount = grantsLoaded
+                      ? (activeGrantsByClient.get(client.name) ?? 0)
+                      : client.oauth_active_tokens;
+                    return (
+                      <tr
+                        className={`logs-row ${isSelected ? "is-selected" : ""}`}
+                        key={client.name}
+                        onClick={() => openManageDrawer(client, "access")}
                       >
-                        Add
-                      </button>
-                    </div>
-                  </>
-                ) : null}
+                        <td>
+                          <div className="table-primary">{client.name}</div>
+                          <div className="table-secondary">{client.description || "No description"}</div>
+                        </td>
+                        <td>
+                          <div className="clients-allow-chips">
+                            {hasAll ? (
+                              <span className="status-badge status-good">All Servers (*)</span>
+                            ) : client.allow_list.length === 0 ? (
+                              <span className="status-badge status-muted">No servers allowed</span>
+                            ) : (
+                              client.allow_list.map((entry) => {
+                                const isGroup = entry.startsWith(GROUP_ALLOW_PREFIX);
+                                return (
+                                  <code
+                                    className={isGroup ? "clients-group-chip" : "clients-server-chip"}
+                                    key={entry}
+                                    title={
+                                      isGroup
+                                        ? "Dynamic Tool Group binding (auto-expands servers on each request)"
+                                        : "Direct MCP server allow-list entry"
+                                    }
+                                  >
+                                    {entry}
+                                  </code>
+                                );
+                              })
+                            )}
+                          </div>
+                          {!hasAll && client.resolved_servers && client.resolved_servers.length > 0 ? (
+                            <div className="table-secondary clients-resolved-line">
+                              Effective servers: <code>{client.resolved_servers.join(", ")}</code>
+                            </div>
+                          ) : null}
+                        </td>
+                        <td>
+                          <div className="clients-auth-badges">
+                            <span className="clients-auth-pill" title={`Static Bearer token ${client.token_preview}`}>
+                              Bearer <code>{client.token_preview || "••••"}</code>
+                            </span>
+                            {client.oauth_enabled ? (
+                              <button
+                                className="clients-oauth-badge-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openManageDrawer(client, activeGrantCount > 0 ? "grants" : "credentials");
+                                }}
+                                title="Inspect OAuth 2.1 settings and active grants"
+                                type="button"
+                              >
+                                <span className="status-badge status-good">
+                                  {activeGrantCount > 0
+                                    ? `OAuth · ${activeGrantCount} ${activeGrantCount === 1 ? "grant" : "grants"}`
+                                    : "OAuth · ready"}
+                                </span>
+                              </button>
+                            ) : (
+                              <span className="table-secondary clients-oauth-off">OAuth: Off</span>
+                            )}
+                          </div>
+                        </td>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <div className="row-actions">
+                            <button
+                              className="secondary-action logs-compact-btn"
+                              disabled={isDeleting}
+                              onClick={() => openManageDrawer(client, "access")}
+                              type="button"
+                            >
+                              Manage
+                            </button>
+                            <button
+                              className="danger-action logs-compact-btn"
+                              disabled={isDeleting}
+                              onClick={() => void handleDeleteClient(client)}
+                              type="button"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+        <GlobalGrantsTab
+          busyKey={busyKey}
+          clients={clients}
+          grants={filteredGrants}
+          loading={grantsLoading}
+          onOpenClientGrants={(owner) => openManageDrawer(owner, "grants")}
+          onRevokeGrant={(grant) => void handleRevokeSingleGrant(grant)}
+          onSearchChange={setGrantSearch}
+          search={grantSearch}
+          totalGrants={allGrants.length}
+        />
+      )}
+
+      {managedClient ? (
+        <div
+          className="logs-drawer-backdrop"
+          onClick={() => setManagedClientName(null)}
+          role="presentation"
+        >
+          <aside
+            aria-label={`Manage client ${managedClient.name}`}
+            className="logs-drawer clients-manage-drawer"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="logs-drawer-head">
+              <div>
+                <div className="logs-drawer-title-row">
+                  <h3>{managedClient.name}</h3>
+                  {managedClient.oauth_enabled ? (
+                    <span className="status-badge status-good">OAuth 2.1</span>
+                  ) : null}
+                </div>
+                <p className="table-secondary" style={{ margin: "2px 0 0" }}>
+                  {managedClient.description || "No description"} · Updated {formatShortDate(managedClient.updated_at)}
+                </p>
               </div>
-
-              {formError ? <p className="form-error">{formError}</p> : null}
-            </div>
-
-            <div className="modal-footer">
               <button
-                className="secondary-action"
-                onClick={() => setModalOpen(false)}
+                aria-label="Close client drawer"
+                className="secondary-action logs-compact-btn"
+                onClick={() => setManagedClientName(null)}
                 type="button"
               >
-                Cancel
-              </button>
-              <button
-                className="primary-action"
-                disabled={saving}
-                onClick={() => void handleSubmit()}
-                type="button"
-              >
-                {saving
-                  ? "Saving..."
-                  : form.mode === "create"
-                    ? "Create Client"
-                    : "Save Changes"}
+                Close (Esc)
               </button>
             </div>
-          </section>
+
+            <div className="logs-drawer-tabs" role="tablist" aria-label="Client management tabs">
+              <button
+                aria-selected={drawerTab === "access"}
+                className={`logs-tab ${drawerTab === "access" ? "is-active" : ""}`}
+                onClick={() => setDrawerTab("access")}
+                role="tab"
+                type="button"
+              >
+                Access
+              </button>
+              <button
+                aria-selected={drawerTab === "credentials"}
+                className={`logs-tab ${drawerTab === "credentials" ? "is-active" : ""}`}
+                onClick={() => setDrawerTab("credentials")}
+                role="tab"
+                type="button"
+              >
+                Credentials
+              </button>
+              <button
+                aria-selected={drawerTab === "grants"}
+                className={`logs-tab ${drawerTab === "grants" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDrawerTab("grants");
+                  void loadAllGrants();
+                }}
+                role="tab"
+                type="button"
+              >
+                Grants
+                <span className="logs-tab-count">{managedClientGrants.length}</span>
+              </button>
+            </div>
+
+            <div className="logs-drawer-body">
+              {drawerTab === "access" ? (
+                <div className="clients-drawer-section">
+                  <label className="form-field">
+                    <span>Description</span>
+                    <input
+                      className="table-filter form-input"
+                      onChange={(e) =>
+                        setAccessForm((prev) => ({ ...prev, description: e.target.value }))
+                      }
+                      placeholder="Development agent with access to selected MCP servers"
+                      value={accessForm.description}
+                    />
+                  </label>
+
+                  <ClientAclPicker
+                    allowAll={accessForm.allowAll}
+                    emptyServersMessage="No MCP servers registered yet."
+                    groupChoices={drawerGroupChoices}
+                    onAllowAllChange={(checked) =>
+                      setAccessForm((prev) => ({ ...prev, allowAll: checked }))
+                    }
+                    onToggleGroup={(groupName) =>
+                      setAccessForm((prev) => ({
+                        ...prev,
+                        selectedGroups: prev.selectedGroups.includes(groupName)
+                          ? prev.selectedGroups.filter((g) => g !== groupName)
+                          : [...prev.selectedGroups, groupName],
+                      }))
+                    }
+                    onToggleServer={(serverName) =>
+                      setAccessForm((prev) => ({
+                        ...prev,
+                        selectedServers: prev.selectedServers.includes(serverName)
+                          ? prev.selectedServers.filter((s) => s !== serverName)
+                          : [...prev.selectedServers, serverName],
+                      }))
+                    }
+                    selectedGroups={accessForm.selectedGroups}
+                    selectedServers={accessForm.selectedServers}
+                    serverChoices={drawerServerChoices}
+                    toolGroups={toolGroups}
+                  />
+
+                  {accessError ? <p className="form-error">{accessError}</p> : null}
+
+                  <div className="clients-drawer-actions">
+                    <button
+                      className="danger-action"
+                      disabled={busyKey === `delete:${managedClient.name}`}
+                      onClick={() => void handleDeleteClient(managedClient)}
+                      type="button"
+                    >
+                      Delete Client
+                    </button>
+                    <button
+                      className="primary-action"
+                      disabled={accessSaving}
+                      onClick={() => void handleSaveAccess()}
+                      type="button"
+                    >
+                      {accessSaving ? "Saving..." : "Save Access"}
+                    </button>
+                  </div>
+                </div>
+              ) : drawerTab === "credentials" ? (
+                <ClientCredentialsTab
+                  activeBearerReveal={activeBearerReveal}
+                  activeGrantCount={managedClientGrants.length}
+                  activeMcpUrl={activeMcpUrl}
+                  activeOAuthMetadataUrl={activeOAuthMetadataUrl}
+                  activeOAuthReveal={activeOAuthReveal}
+                  baseOrigin={baseOrigin}
+                  bearerConfigJSON={bearerConfigJSON}
+                  busyKey={busyKey}
+                  client={managedClient}
+                  connectMode={connectMode}
+                  connectOriginInput={connectOriginInput}
+                  connectTarget={connectTarget}
+                  effectiveConnectOrigin={effectiveConnectOrigin}
+                  knownOrigins={knownOrigins}
+                  newSecretLabel={newSecretLabel}
+                  oauthBusy={oauthBusy}
+                  oauthError={oauthError}
+                  oauthRedirectText={oauthRedirectText}
+                  onAddOAuthSecret={() => void handleAddOAuthSecret()}
+                  onConnectModeChange={setConnectMode}
+                  onConnectOriginInputChange={setConnectOriginInput}
+                  onConnectTargetChange={setConnectTarget}
+                  onDeleteOAuthSecret={(id, preview, label) =>
+                    void handleDeleteOAuthSecret(id, preview, label)
+                  }
+                  onDisableOAuth={() => void handleDisableOAuth()}
+                  onDismissBearerReveal={() => setIssuedBearer(null)}
+                  onDismissOAuthReveal={() => setIssuedOAuth(null)}
+                  onNewSecretLabelChange={setNewSecretLabel}
+                  onOAuthRedirectTextChange={setOAuthRedirectText}
+                  onOpenGrantsTab={() => {
+                    setDrawerTab("grants");
+                    void loadAllGrants();
+                  }}
+                  onRotateBearerToken={() => void handleRotateBearerToken(managedClient)}
+                  onSaveCurrentOrigin={handleSaveCurrentOrigin}
+                  onSaveOAuth={(rotate) => void handleSaveOAuth(rotate)}
+                  onSelectConnectOrigin={selectConnectOrigin}
+                  toolGroups={toolGroups}
+                />
+              ) : (
+                <ClientGrantsPanel
+                  busyKey={busyKey}
+                  client={managedClient}
+                  grants={managedClientGrants}
+                  loading={grantsLoading}
+                  onRefresh={() => void loadAllGrants()}
+                  onRevokeAll={() => void handleRevokeAllClientGrants(managedClient.name)}
+                  onRevokeGrant={(grant) => void handleRevokeSingleGrant(grant)}
+                />
+              )}
+            </div>
+          </aside>
         </div>
       ) : null}
-    </>
+
+      {createOpen ? (
+        <ClientCreateModal
+          creating={creating}
+          error={createError}
+          form={createForm}
+          groupNames={allGroupNames}
+          onChange={setCreateForm}
+          onClose={() => setCreateOpen(false)}
+          onSubmit={() => void handleCreateSubmit()}
+          serverNames={registeredServerNames}
+          toolGroups={toolGroups}
+        />
+      ) : null}
+    </section>
   );
 }

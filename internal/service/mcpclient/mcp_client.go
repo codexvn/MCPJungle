@@ -72,11 +72,22 @@ func (m *McpClientService) GetClientByToken(token string) (*model.McpClient, err
 	return &client, nil
 }
 
-// DeleteClient removes an MCP client from the database and immediately revokes its access.
+// DeleteClient removes an MCP client from the database and immediately revokes its access
+// (both static Bearer token and any issued OAuth 2.1 authorization codes/tokens).
 // It is an idempotent operation. Deleting a client that does not exist will not return an error.
 func (m *McpClientService) DeleteClient(name string) error {
-	result := m.db.Unscoped().Where("name = ?", name).Delete(&model.McpClient{})
-	return result.Error
+	return m.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("client_name = ?", name).Delete(&model.OAuthClientSecret{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("client_name = ?", name).Delete(&model.OAuthAuthorizationCode{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("client_name = ?", name).Delete(&model.OAuthToken{}).Error; err != nil {
+			return err
+		}
+		return tx.Unscoped().Where("name = ?", name).Delete(&model.McpClient{}).Error
+	})
 }
 
 // UpdateClient updates an existing MCP client's information in the database.

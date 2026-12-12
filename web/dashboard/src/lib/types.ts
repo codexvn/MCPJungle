@@ -368,18 +368,60 @@ export interface DashboardAuthStatusResponse {
   user?: DashboardAuthUser;
 }
 
+export interface DashboardOAuthClientSecret {
+  id: number;
+  label?: string;
+  secret_preview: string;
+  created_at: string;
+  last_used_at?: string;
+}
+
 export interface DashboardMcpClient {
   name: string;
   description: string;
   allow_list: string[];
   resolved_servers?: string[];
   token_preview: string;
+  oauth_enabled: boolean;
+  oauth_client_id?: string;
+  oauth_secret_preview?: string;
+  oauth_secrets?: DashboardOAuthClientSecret[];
+  oauth_redirect_uris?: string[];
+  oauth_active_tokens: number;
   created_at: string;
   updated_at: string;
 }
 
 export interface DashboardMcpClientWithToken extends DashboardMcpClient {
   access_token: string;
+}
+
+export interface DashboardMcpClientOAuthResponse extends DashboardMcpClient {
+  oauth_client_secret?: string;
+  secret?: DashboardOAuthClientSecret;
+}
+
+export interface DashboardProvisionClientOAuthInput {
+  redirect_uris?: string[];
+  rotate_secret?: boolean;
+}
+
+export interface DashboardOAuthGrant {
+  family_id: string;
+  client_name: string;
+  oauth_client_id: string;
+  scope: string;
+  resource?: string;
+  client_ip?: string;
+  user_agent?: string;
+  created_at: string;
+  last_used_at?: string;
+  access_expires_at: string;
+  refresh_expires_at: string;
+}
+
+export interface DashboardOAuthGrantsResponse {
+  grants: DashboardOAuthGrant[];
 }
 
 export interface DashboardMcpClientsResponse {

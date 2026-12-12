@@ -149,7 +149,7 @@ func isSecureRequest(c *gin.Context) bool {
 	if c.Request.TLS != nil {
 		return true
 	}
-	return strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	return isTrustedProxyPeer(c) && strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
 }
 
 func (s *Server) revokeDashboardJTI(jti string, expiresAt time.Time) {
@@ -268,7 +268,7 @@ func isSameOriginRequest(c *gin.Context) bool {
 	if err != nil || parsed.Host == "" {
 		return false
 	}
-	return strings.EqualFold(parsed.Host, c.Request.Host)
+	return strings.EqualFold(parsed.Host, externalRequestHost(c)) || strings.EqualFold(parsed.Host, c.Request.Host)
 }
 
 func (s *Server) resolveDashboardAdminFromRequest(c *gin.Context) (user *model.User, status int, errMsg string) {
@@ -286,19 +286,15 @@ func (s *Server) resolveDashboardAdminFromRequest(c *gin.Context) (user *model.U
 	}
 
 	// 2. Also accept Authorization: Bearer <admin-token> for scripts/tests and direct API usage.
-	authHeader := strings.TrimSpace(c.GetHeader("Authorization"))
-	if strings.HasPrefix(authHeader, "Bearer ") {
-		token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-		if token != "" && s.userService != nil {
-			u, err := s.userService.GetUserByAccessToken(token)
-			if err != nil {
-				return nil, http.StatusUnauthorized, "invalid access token"
-			}
-			if u.Role != types.UserRoleAdmin {
-				return nil, http.StatusForbidden, "admin privileges required to access the dashboard"
-			}
-			return u, http.StatusOK, ""
+	if token, ok := extractAuthSchemeToken(c.GetHeader("Authorization"), "Bearer"); ok && s.userService != nil {
+		u, err := s.userService.GetUserByAccessToken(token)
+		if err != nil {
+			return nil, http.StatusUnauthorized, "invalid access token"
 		}
+		if u.Role != types.UserRoleAdmin {
+			return nil, http.StatusForbidden, "admin privileges required to access the dashboard"
+		}
+		return u, http.StatusOK, ""
 	}
 
 	return nil, http.StatusUnauthorized, "authentication required"
@@ -427,15 +423,24 @@ func (s *Server) dashboardAuthLoginHandler() gin.HandlerFunc {
 			return
 		}
 
+		ip := c.ClientIP()
+		if !s.authLimiter.allow(ip) {
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many failed login attempts, please retry later"})
+			return
+		}
+
 		u, err := s.userService.GetUserByAccessToken(token)
 		if err != nil {
+			s.authLimiter.recordFailure(ip)
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid access token"})
 			return
 		}
 		if u.Role != types.UserRoleAdmin {
+			s.authLimiter.recordFailure(ip)
 			c.JSON(http.StatusForbidden, gin.H{"error": "admin privileges required to access the dashboard"})
 			return
 		}
+		s.authLimiter.reset(ip)
 
 		ttl := dashboardSessionTTL()
 		cookieVal, err := s.createDashboardSessionCookieValue(u, ttl)
