@@ -214,7 +214,7 @@ func TestDashboardLogsArchivesSessionsAndSyncEndpoints(t *testing.T) {
 	assert.Equal(t, "test-client", sessResp.InboundSessions[0].ClientName)
 }
 
-func TestDashboardLogsHiddenInEnterpriseMode(t *testing.T) {
+func TestDashboardLogsRequireAuthInEnterpriseMode(t *testing.T) {
 	srv, _ := setupDashboardLogTestServer(t, model.ModeEnterprise)
 
 	for _, path := range []string{
@@ -225,6 +225,6 @@ func TestDashboardLogsHiddenInEnterpriseMode(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		srv.Router().ServeHTTP(w, req)
-		assert.Equal(t, http.StatusNotFound, w.Code, path)
+		assert.Equal(t, http.StatusUnauthorized, w.Code, path)
 	}
 }

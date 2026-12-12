@@ -1,9 +1,14 @@
 import type {
+  DashboardAuthStatusResponse,
+  DashboardCreateClientInput,
   DashboardCreateToolGroupInput,
   DashboardDiagnosticsResponse,
   DashboardLogArchiveFile,
   DashboardLogArchivesResponse,
   DashboardLogListResponse,
+  DashboardMcpClient,
+  DashboardMcpClientsResponse,
+  DashboardMcpClientWithToken,
   DashboardOAuthSessionResponse,
   DashboardOverviewResponse,
   DashboardPromptsResponse,
@@ -11,13 +16,14 @@ import type {
   DashboardRegisterServerResponse,
   DashboardResourcesResponse,
   DashboardServersResponse,
+  DashboardSessionsResponse,
   DashboardSyncAllServersResponse,
   DashboardSyncStatusResponse,
-  DashboardSessionsResponse,
   DashboardToolCallDetail,
   DashboardToolGroupsResponse,
   DashboardToolSyncResponse,
   DashboardToolsResponse,
+  DashboardUpdateClientInput,
 } from "./types";
 
 export interface DashboardLogQueryParams {
@@ -36,6 +42,28 @@ export interface DashboardLogQueryParams {
   sort?: "asc" | "desc";
   format?: "jsonl" | "parquet";
   archive?: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
+export function notifyUnauthorized() {
+  if (unauthorizedHandler) {
+    unauthorizedHandler();
+  }
 }
 
 function buildLogSearchParams(params?: DashboardLogQueryParams): string {
@@ -62,8 +90,13 @@ function buildLogSearchParams(params?: DashboardLogQueryParams): string {
   return str ? `?${str}` : "";
 }
 
-async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestJSON<T>(
+  path: string,
+  init?: RequestInit,
+  options?: { skipUnauthorizedHandler?: boolean },
+): Promise<T> {
   const response = await fetch(path, {
+    credentials: "same-origin",
     ...init,
     headers: {
       Accept: "application/json",
@@ -80,7 +113,10 @@ async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // keep the fallback message
     }
-    throw new Error(message);
+    if (response.status === 401 && !options?.skipUnauthorizedHandler && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
+    throw new ApiError(message, response.status);
   }
   if (response.status === 204) {
     return undefined as T;
@@ -89,6 +125,26 @@ async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  authStatus: () =>
+    requestJSON<DashboardAuthStatusResponse>("/api/dashboard/auth/status", undefined, {
+      skipUnauthorizedHandler: true,
+    }),
+  authLogin: (token: string) =>
+    requestJSON<DashboardAuthStatusResponse>(
+      "/api/dashboard/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      },
+      { skipUnauthorizedHandler: true },
+    ),
+  authLogout: () =>
+    requestJSON<{ authenticated: boolean }>(
+      "/api/dashboard/auth/logout",
+      { method: "POST" },
+      { skipUnauthorizedHandler: true },
+    ),
   overview: () => requestJSON<DashboardOverviewResponse>("/api/dashboard/overview"),
   servers: () => requestJSON<DashboardServersResponse>("/api/dashboard/servers"),
   tools: () => requestJSON<DashboardToolsResponse>("/api/dashboard/tools"),
@@ -96,6 +152,32 @@ export const api = {
   prompts: () => requestJSON<DashboardPromptsResponse>("/api/dashboard/prompts"),
   resources: () => requestJSON<DashboardResourcesResponse>("/api/dashboard/resources"),
   diagnostics: () => requestJSON<DashboardDiagnosticsResponse>("/api/dashboard/diagnostics"),
+  clients: () => requestJSON<DashboardMcpClientsResponse>("/api/dashboard/clients"),
+  createClient: (body: DashboardCreateClientInput) =>
+    requestJSON<DashboardMcpClientWithToken>("/api/dashboard/clients", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  updateClient: (name: string, body: DashboardUpdateClientInput) =>
+    requestJSON<DashboardMcpClient>(`/api/dashboard/clients/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  rotateClientToken: (name: string, accessToken?: string) =>
+    requestJSON<DashboardMcpClientWithToken>(
+      `/api/dashboard/clients/${encodeURIComponent(name)}/rotate-token`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(accessToken ? { access_token: accessToken } : {}),
+      },
+    ),
+  deleteClient: (name: string) =>
+    requestJSON<void>(`/api/dashboard/clients/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
   registerServer: (body: DashboardRegisterServerInput) =>
     requestJSON<DashboardRegisterServerResponse>("/api/dashboard/servers", {
       method: "POST",

@@ -2370,3 +2370,171 @@ button:disabled {
   margin: 0;
   font-size: 0.82rem;
 }
+
+/* Enterprise Auth Gate & Mode Pill */
+.auth-gate-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f6f8fa;
+}
+
+.auth-gate-card {
+  width: min(440px, 100%);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auth-gate-card .brand-lockup {
+  margin-bottom: 4px;
+}
+
+.auth-gate-card h2 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.auth-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-submit-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.auth-gate-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.auth-mode-pill,
+.enterprise-mode-chip {
+  color: #0550ae;
+  background: #ddf4ff;
+  border-color: rgba(9, 105, 218, 0.3);
+  font-weight: 600;
+}
+
+/* Enterprise MCP Clients Section */
+.clients-token-banner {
+  border-color: rgba(31, 136, 61, 0.35);
+  background: #f6fff8;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.clients-token-banner-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.clients-token-banner-head h3 {
+  margin: 0 0 4px;
+  font-size: 1.08rem;
+}
+
+.clients-token-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+}
+
+.clients-token-row code {
+  word-break: break-all;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.clients-snippet-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.clients-snippet-code {
+  max-height: 240px;
+  background: #ffffff;
+}
+
+.clients-allow-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.clients-server-chip {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #f6f8fa;
+  font-size: 0.78rem;
+  color: var(--text);
+}
+
+.clients-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+
+.clients-allow-all-box {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f6f8fa;
+}
+
+.clients-group-import {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.clients-server-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 2px;
+}
+
+.clients-server-option {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.clients-server-option.is-checked {
+  border-color: rgba(31, 136, 61, 0.45);
+  background: #f0fff4;
+}
+
+.clients-custom-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}

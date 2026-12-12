@@ -293,7 +293,7 @@ func (s *Server) toolGroupMCPServerCallHandler() gin.HandlerFunc {
 
 		if isDiscoveryModeRequest(c) {
 			var err error
-			groupMcpServer, err = s.toolGroupService.NewDiscoveryMCPServer(groupName)
+			groupMcpServer, err = s.toolGroupService.NewDiscoveryMCPServer(c.Request.Context(), groupName)
 			if err != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": fmt.Sprintf("tool group discovery server not found: %s: %v", groupName, err)})
 				return

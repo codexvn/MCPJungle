@@ -1,9 +1,10 @@
 import type { AppSection } from "@/lib/types";
 
-const items: Array<{ key: AppSection; label: string }> = [
+const baseItems: Array<{ key: AppSection; label: string; enterpriseOnly?: boolean }> = [
   { key: "servers", label: "Servers" },
   { key: "tools", label: "Tools" },
   { key: "tool_groups", label: "Tool Groups" },
+  { key: "clients", label: "Clients", enterpriseOnly: true },
   { key: "prompts", label: "Prompts" },
   { key: "resources", label: "Resources" },
   { key: "logs", label: "Logs" },
@@ -14,11 +15,14 @@ export function NavSidebar({
   active,
   onSelect,
   logoUrl,
+  showClients = false,
 }: {
   active: AppSection;
   onSelect: (section: AppSection) => void;
   logoUrl: string;
+  showClients?: boolean;
 }) {
+  const items = baseItems.filter((item) => !item.enterpriseOnly || showClients);
   return (
     <aside className="sidebar">
       <div className="brand-lockup">

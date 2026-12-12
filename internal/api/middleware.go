@@ -29,28 +29,6 @@ func (s *Server) requireInitialized() gin.HandlerFunc {
 	}
 }
 
-// requireDashboardMode returns 404 if mcpjungle server is not running in development mode.
-// It is mainly used for frontend routes, since frontend is currently only allowed in dev mode.
-func (s *Server) requireDashboardMode() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		mode, exists := c.Get("mode")
-		if !exists {
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "server mode not found in context"})
-			return
-		}
-		currentMode, ok := mode.(model.ServerMode)
-		if !ok {
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "invalid server mode in context"})
-			return
-		}
-		if currentMode != model.ModeDev {
-			c.AbortWithStatus(http.StatusNotFound)
-			return
-		}
-		c.Next()
-	}
-}
-
 // verifyUserAuthForAPIAccess is middleware that checks for a valid user token if the server is in enterprise mode.
 // this middleware doesn't care about the role of the user, it just verifies that they're authenticated.
 func (s *Server) verifyUserAuthForAPIAccess() gin.HandlerFunc {
@@ -199,10 +177,11 @@ func (s *Server) checkAuthForMcpProxyAccess() gin.HandlerFunc {
 				return
 			}
 
-			if meta.ClientName != "" && meta.ClientName != client.Name {
-				meta.ClientName = fmt.Sprintf("%s (%s)", client.Name, meta.ClientName)
-			} else {
+			clientPrefix := client.Name + " ("
+			if meta.ClientName == "" {
 				meta.ClientName = client.Name
+			} else if meta.ClientName != client.Name && !strings.HasPrefix(meta.ClientName, clientPrefix) {
+				meta.ClientName = fmt.Sprintf("%s (%s)", client.Name, meta.ClientName)
 			}
 			// inject the authenticated MCP client in context for the proxy to use
 			ctx = context.WithValue(c.Request.Context(), "client", client)

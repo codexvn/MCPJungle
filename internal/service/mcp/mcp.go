@@ -141,6 +141,8 @@ func NewMCPService(c *ServiceConfig) (*MCPService, error) {
 
 // DiscoveryMcpProxyServer returns the MCP server that exposes the discovery meta-tools.
 func (m *MCPService) DiscoveryMcpProxyServer() *server.MCPServer {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return m.discoveryMcpProxyServer
 }
 

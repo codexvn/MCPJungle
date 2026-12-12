@@ -2,6 +2,7 @@ export type AppSection =
   | "servers"
   | "tools"
   | "tool_groups"
+  | "clients"
   | "prompts"
   | "resources"
   | "logs"
@@ -337,4 +338,46 @@ export interface DashboardUpstreamSession {
 export interface DashboardSessionsResponse {
   inbound_sessions: DashboardInboundSession[];
   upstream_sessions: DashboardUpstreamSession[];
+}
+
+export interface DashboardAuthUser {
+  username: string;
+  role: string;
+}
+
+export interface DashboardAuthStatusResponse {
+  initialized: boolean;
+  mode: string;
+  auth_required: boolean;
+  authenticated: boolean;
+  user?: DashboardAuthUser;
+}
+
+export interface DashboardMcpClient {
+  name: string;
+  description: string;
+  allow_list: string[];
+  token_preview: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DashboardMcpClientWithToken extends DashboardMcpClient {
+  access_token: string;
+}
+
+export interface DashboardMcpClientsResponse {
+  clients: DashboardMcpClient[];
+}
+
+export interface DashboardCreateClientInput {
+  name: string;
+  description?: string;
+  allow_list: string[];
+  access_token?: string;
+}
+
+export interface DashboardUpdateClientInput {
+  description: string;
+  allow_list: string[];
 }

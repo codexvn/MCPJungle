@@ -2,6 +2,7 @@
 package toolgroup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -249,13 +250,13 @@ func (s *ToolGroupService) ResolveEffectiveTools(name string) ([]string, error) 
 }
 
 // NewDiscoveryMCPServer creates a discovery-mode MCP server scoped to the
-// current effective tools of a tool group.
-func (s *ToolGroupService) NewDiscoveryMCPServer(name string) (*server.MCPServer, error) {
+// current effective tools of a tool group and the caller's access permissions.
+func (s *ToolGroupService) NewDiscoveryMCPServer(ctx context.Context, name string) (*server.MCPServer, error) {
 	toolNames, err := s.ResolveEffectiveTools(name)
 	if err != nil {
 		return nil, err
 	}
-	return s.mcpService.NewToolGroupDiscoveryMCPServer(name, toolNames)
+	return s.mcpService.NewToolGroupDiscoveryMCPServer(ctx, name, toolNames)
 }
 
 // GetToolGroup retrieves a tool group by name from the database.

@@ -2,6 +2,7 @@
 package mcpclient
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -95,6 +96,63 @@ func (m *McpClientService) UpdateClient(updatedClient model.McpClient) (*model.M
 
 	// Update only the access token for now
 	client.AccessToken = updatedClient.AccessToken
+
+	if err := m.db.Save(&client).Error; err != nil {
+		return nil, err
+	}
+	return &client, nil
+}
+
+// UpdateClientConfig updates an existing MCP client's description and server allow-list.
+func (m *McpClientService) UpdateClientConfig(name, description string, allowList []string) (*model.McpClient, error) {
+	var client model.McpClient
+	if err := m.db.Where("name = ?", name).First(&client).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("client not found: %w", apierrors.ErrNotFound)
+		}
+		return nil, err
+	}
+
+	if allowList == nil {
+		allowList = []string{}
+	}
+	encoded, err := json.Marshal(allowList)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode allow list: %w", err)
+	}
+
+	client.Description = description
+	client.AllowList = encoded
+
+	if err := m.db.Save(&client).Error; err != nil {
+		return nil, err
+	}
+	return &client, nil
+}
+
+// RotateClientToken generates (or applies a validated custom) access token for an existing MCP client,
+// immediately revoking the previous token.
+func (m *McpClientService) RotateClientToken(name, customToken string) (*model.McpClient, error) {
+	var client model.McpClient
+	if err := m.db.Where("name = ?", name).First(&client).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("client not found: %w", apierrors.ErrNotFound)
+		}
+		return nil, err
+	}
+
+	if customToken != "" {
+		if err := internal.ValidateAccessToken(customToken); err != nil {
+			return nil, fmt.Errorf("invalid access token: %v: %w", err, apierrors.ErrInvalidInput)
+		}
+		client.AccessToken = customToken
+	} else {
+		token, err := internal.GenerateAccessToken()
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate access token: %w", err)
+		}
+		client.AccessToken = token
+	}
 
 	if err := m.db.Save(&client).Error; err != nil {
 		return nil, err

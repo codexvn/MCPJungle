@@ -26,22 +26,31 @@ func TestDashboardRootServedInDevMode(t *testing.T) {
 	require.Contains(t, body, "MCPJungle Dashboard")
 }
 
-func TestDashboardRootHiddenInEnterpriseMode(t *testing.T) {
+func TestDashboardRootServedInEnterpriseMode(t *testing.T) {
 	env := setupE2EServer(t, model.ModeEnterprise)
 
-	resp := env.do(t, http.MethodGet, "/", nil, env.adminToken)
+	resp := env.do(t, http.MethodGet, "/", nil, "")
 	defer drain(resp)
 
-	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body := readBody(t, resp)
+	require.Contains(t, body, "MCPJungle Dashboard")
 }
 
-func TestDashboardAPIHiddenInEnterpriseMode(t *testing.T) {
+func TestDashboardAPIRequiresAdminInEnterpriseMode(t *testing.T) {
 	env := setupE2EServer(t, model.ModeEnterprise)
 
-	resp := env.do(t, http.MethodGet, "/api/dashboard/overview", nil, env.adminToken)
-	defer drain(resp)
+	unauth := env.do(t, http.MethodGet, "/api/dashboard/overview", nil, "")
+	require.Equal(t, http.StatusUnauthorized, unauth.StatusCode)
+	drain(unauth)
 
-	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	userResp := env.do(t, http.MethodGet, "/api/dashboard/overview", nil, env.userToken)
+	require.Equal(t, http.StatusForbidden, userResp.StatusCode)
+	drain(userResp)
+
+	adminResp := env.do(t, http.MethodGet, "/api/dashboard/overview", nil, env.adminToken)
+	defer drain(adminResp)
+	require.Equal(t, http.StatusOK, adminResp.StatusCode)
 }
 
 func TestDashboardAPIEmptyStates(t *testing.T) {
