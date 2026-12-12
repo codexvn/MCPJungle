@@ -7,6 +7,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/mcpjungle/mcpjungle/internal/service/calllog"
 	"github.com/mcpjungle/mcpjungle/internal/telemetry"
 	"github.com/mcpjungle/mcpjungle/pkg/types"
 	"gorm.io/gorm"
@@ -26,6 +27,10 @@ type ServiceConfig struct {
 	// SessionManager manages persistent connections for MCP servers configured in stateful mode.
 	// If nil, a default SessionManager will be created.
 	SessionManager *SessionManager
+
+	// CallLogService records MCP tool calls and tracks inbound client sessions.
+	// Optional; nil disables call logging.
+	CallLogService *calllog.Service
 }
 
 // MCPService coordinates operations amongst the registry database, mcp proxy server and upstream MCP servers.
@@ -71,6 +76,8 @@ type MCPService struct {
 
 	// sessionManager manages persistent connections for MCP servers configured in stateful mode.
 	sessionManager *SessionManager
+
+	callLogService *calllog.Service
 }
 
 // NewMCPService creates a new instance of MCPService.
@@ -114,6 +121,7 @@ func NewMCPService(c *ServiceConfig) (*MCPService, error) {
 		mcpServerInitReqTimeoutSec: c.McpServerInitReqTimeout,
 
 		sessionManager: sessionManager,
+		callLogService: c.CallLogService,
 	}
 
 	// Build the discovery proxy before loading the eager proxies so the handshake
@@ -151,6 +159,22 @@ func (m *MCPService) LastBulkSync() *types.SyncAllServersResult {
 	}
 	cp := *m.lastBulkSync
 	return &cp
+}
+
+// ListUpstreamSessions returns snapshots of active stateful upstream sessions.
+func (m *MCPService) ListUpstreamSessions() []ManagedSessionSnapshot {
+	if m.sessionManager == nil {
+		return nil
+	}
+	return m.sessionManager.ListSessions()
+}
+
+// InvalidateUpstreamSession closes and removes the stateful session for serverName.
+func (m *MCPService) InvalidateUpstreamSession(serverName, reason string) {
+	if m.sessionManager == nil {
+		return
+	}
+	m.sessionManager.InvalidateSession(serverName, reason)
 }
 
 // Shutdown gracefully shuts down the MCP service, closing all stateful sessions.
