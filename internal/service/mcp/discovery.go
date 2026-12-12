@@ -11,6 +11,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/mcpjungle/mcpjungle/internal/model"
+	"github.com/mcpjungle/mcpjungle/internal/service/calllog"
 	"github.com/mcpjungle/mcpjungle/pkg/version"
 )
 
@@ -348,10 +349,29 @@ func (m *MCPService) discoveryDiscoverToolsHandlerWithScope(
 		format = discoveryFormatSignatures
 	}
 
-	if domain == "" {
-		return m.discoveryListDomainsResult(ctx, scope), nil
+	serverTarget := "discovery"
+	if domain != "" {
+		serverTarget = domain
 	}
-	return m.discoveryListServerToolsResult(ctx, domain, format, scope), nil
+	var logHandle *calllog.CallHandle
+	if m.callLogService != nil {
+		logHandle = m.callLogService.RecordStart(ctx, calllog.StartInput{
+			CallKind:      "discovery",
+			ServerName:    serverTarget,
+			ToolName:      metaToolDiscoverTools,
+			CanonicalName: metaToolDiscoverTools,
+			Request:       request,
+		})
+	}
+
+	var res *mcp.CallToolResult
+	if domain == "" {
+		res = m.discoveryListDomainsResult(ctx, scope)
+	} else {
+		res = m.discoveryListServerToolsResult(ctx, domain, format, scope)
+	}
+	finishDiscoveryLog(logHandle, res)
+	return res, nil
 }
 
 // discoveryListDomainsResult returns the server overview visible to the caller.
@@ -448,28 +468,51 @@ func (m *MCPService) discoveryGetToolSchemaHandlerWithScope(
 	ctx context.Context, request mcp.CallToolRequest, scope *discoveryToolScope,
 ) (*mcp.CallToolResult, error) {
 	name := strings.TrimSpace(request.GetString("tool_name", ""))
+	serverTarget := "discovery"
+	if srv, _, ok := splitServerToolName(name); ok {
+		serverTarget = srv
+	}
+	var logHandle *calllog.CallHandle
+	if m.callLogService != nil {
+		logHandle = m.callLogService.RecordStart(ctx, calllog.StartInput{
+			CallKind:      "discovery",
+			ServerName:    serverTarget,
+			ToolName:      metaToolGetToolSchema,
+			CanonicalName: name,
+			Request:       request,
+		})
+	}
+
+	res := m.evalDiscoveryGetToolSchema(ctx, name, scope)
+	finishDiscoveryLog(logHandle, res)
+	return res, nil
+}
+
+func (m *MCPService) evalDiscoveryGetToolSchema(
+	ctx context.Context, name string, scope *discoveryToolScope,
+) *mcp.CallToolResult {
 	if name == "" {
-		return discoveryErrorResult(discoveryErrInvalidArguments, "tool_name is required", nil), nil
+		return discoveryErrorResult(discoveryErrInvalidArguments, "tool_name is required", nil)
 	}
 	if !scope.allows(name) {
-		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
+		return m.discoveryToolNotFoundResult(ctx, name, scope)
 	}
 
 	serverName, _, ok := splitServerToolName(name)
 	if !ok {
-		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
+		return m.discoveryToolNotFoundResult(ctx, name, scope)
 	}
 	if err := authorizeProxyServerAccess(ctx, serverName); err != nil {
-		return discoveryErrorResult(discoveryErrForbidden, err.Error(), nil), nil
+		return discoveryErrorResult(discoveryErrForbidden, err.Error(), nil)
 	}
 
 	tool, err := m.GetTool(name)
 	if err != nil || !tool.Enabled {
-		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
+		return m.discoveryToolNotFoundResult(ctx, name, scope)
 	}
 	server, err := m.GetMcpServer(serverName)
 	if err != nil || !server.Enabled {
-		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
+		return m.discoveryToolNotFoundResult(ctx, name, scope)
 	}
 
 	var parameters any = map[string]any{"type": "object"}
@@ -483,7 +526,7 @@ func (m *MCPService) discoveryGetToolSchemaHandlerWithScope(
 		"description": collapseWhitespace(tool.Description),
 		"read_only":   isToolReadOnly(tool),
 		"parameters":  parameters,
-	}), nil
+	})
 }
 
 // discoveryExecuteReadOnlyToolHandler forwards read-only tool calls to the owning upstream server.
@@ -503,39 +546,57 @@ func (m *MCPService) discoveryExecuteToolHandler(
 func (m *MCPService) discoveryExecuteToolHandlerWithScope(
 	ctx context.Context, request mcp.CallToolRequest, scope *discoveryToolScope, readOnlyOnly bool,
 ) (*mcp.CallToolResult, error) {
+	metaName := metaToolExecuteTool
+	if readOnlyOnly {
+		metaName = metaToolExecuteReadOnlyTool
+	}
 	name := strings.TrimSpace(request.GetString("tool_name", ""))
 	if name == "" {
-		return discoveryErrorResult(discoveryErrInvalidArguments, "tool_name is required", nil), nil
-	}
-	if !scope.allows(name) {
-		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
+		res := discoveryErrorResult(discoveryErrInvalidArguments, "tool_name is required", nil)
+		m.recordDiscoveryMetaError(ctx, "discovery", metaName, name, request, res, discoveryErrInvalidArguments)
+		return res, nil
 	}
 
-	serverName, _, ok := splitServerToolName(name)
+	serverName, toolName, ok := splitServerToolName(name)
 	if !ok {
-		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
+		res := m.discoveryToolNotFoundResult(ctx, name, scope)
+		m.recordDiscoveryMetaError(ctx, "discovery", metaName, name, request, res, discoveryErrToolNotFound)
+		return res, nil
+	}
+	if !scope.allows(name) {
+		res := m.discoveryToolNotFoundResult(ctx, name, scope)
+		m.recordDiscoveryMetaError(ctx, serverName, toolName, name, request, res, discoveryErrToolNotFound)
+		return res, nil
 	}
 	if err := authorizeProxyServerAccess(ctx, serverName); err != nil {
-		return discoveryErrorResult(discoveryErrForbidden, err.Error(), nil), nil
+		res := discoveryErrorResult(discoveryErrForbidden, err.Error(), nil)
+		m.recordDiscoveryMetaError(ctx, serverName, toolName, name, request, res, discoveryErrForbidden)
+		return res, nil
 	}
 
 	tool, err := m.GetTool(name)
 	if err != nil || !tool.Enabled {
-		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
+		res := m.discoveryToolNotFoundResult(ctx, name, scope)
+		m.recordDiscoveryMetaError(ctx, serverName, toolName, name, request, res, discoveryErrToolNotFound)
+		return res, nil
 	}
 	server, err := m.GetMcpServer(serverName)
 	if err != nil || !server.Enabled {
-		return m.discoveryToolNotFoundResult(ctx, name, scope), nil
+		res := m.discoveryToolNotFoundResult(ctx, name, scope)
+		m.recordDiscoveryMetaError(ctx, serverName, toolName, name, request, res, discoveryErrToolNotFound)
+		return res, nil
 	}
 	if readOnlyOnly && !isToolReadOnly(tool) {
-		return discoveryErrorResult(
+		res := discoveryErrorResult(
 			discoveryErrForbidden,
 			fmt.Sprintf("MCP tool %q is not marked read-only; use %s instead", name, metaToolExecuteTool),
 			map[string]any{
 				"tool_name":         name,
 				"required_executor": metaToolExecuteTool,
 			},
-		), nil
+		)
+		m.recordDiscoveryMetaError(ctx, serverName, toolName, name, request, res, discoveryErrForbidden)
+		return res, nil
 	}
 
 	args, _ := request.GetArguments()["arguments"].(map[string]any)
@@ -547,11 +608,57 @@ func (m *MCPService) discoveryExecuteToolHandlerWithScope(
 	proxyRequest.Params.Name = name
 	proxyRequest.Params.Arguments = args
 
-	result, err := m.MCPProxyToolCallHandler(ctx, proxyRequest)
+	result, err := m.MCPProxyToolCallHandler(calllog.WithCallKind(ctx, "discovery"), proxyRequest)
 	if err != nil {
 		return discoveryErrorResult(discoveryErrUpstreamError, err.Error(), map[string]any{"tool": name}), nil
 	}
 	return result, nil
+}
+
+func (m *MCPService) recordDiscoveryMetaError(
+	ctx context.Context, serverName, toolName, canonicalName string,
+	request mcp.CallToolRequest, res *mcp.CallToolResult, errCode string,
+) {
+	if m.callLogService == nil {
+		return
+	}
+	h := m.callLogService.RecordStart(ctx, calllog.StartInput{
+		CallKind:      "discovery",
+		ServerName:    serverName,
+		ToolName:      toolName,
+		CanonicalName: canonicalName,
+		Request:       request,
+	})
+	status := model.ToolCallStatusError
+	if errCode == discoveryErrForbidden {
+		status = model.ToolCallStatusDenied
+	}
+	h.Finish(calllog.FinishInput{
+		Status:       status,
+		Response:     res,
+		ErrorCode:    errCode,
+		ErrorMessage: extractToolResultErrorText(res),
+	})
+}
+
+func finishDiscoveryLog(h *calllog.CallHandle, res *mcp.CallToolResult) {
+	if h == nil {
+		return
+	}
+	status := model.ToolCallStatusSuccess
+	errCode := ""
+	errMsg := ""
+	if res != nil && res.IsError {
+		status = model.ToolCallStatusError
+		errCode = "discovery_error"
+		errMsg = extractToolResultErrorText(res)
+	}
+	h.Finish(calllog.FinishInput{
+		Status:       status,
+		Response:     res,
+		ErrorCode:    errCode,
+		ErrorMessage: errMsg,
+	})
 }
 
 // discoveryDomainNotFoundResult reports an unknown or disabled server and lists

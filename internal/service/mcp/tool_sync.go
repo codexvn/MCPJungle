@@ -268,6 +268,9 @@ func (m *MCPService) publishToolSync(server *model.McpServer, diff *toolSyncDiff
 	if len(removed) > 0 {
 		m.unexposeTools(server, removed...)
 	}
+	if len(diff.added) > 0 || len(diff.updated) > 0 || len(diff.removed) > 0 {
+		m.refreshGlobalDiscoveryCatalog()
+	}
 }
 
 // exposeTool adds a tool to the proxy serving the server's transport and to the
