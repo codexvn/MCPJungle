@@ -57,6 +57,12 @@ func TestMcpClient_CheckHasServerAccess(t *testing.T) {
 			server: "server-a",
 			want:   false,
 		},
+		{
+			name:   "unexpanded group binding fails closed",
+			allow:  datatypes.JSON(`["group:development"]`),
+			server: "group:development",
+			want:   false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -69,5 +75,28 @@ func TestMcpClient_CheckHasServerAccess(t *testing.T) {
 				t.Fatalf("case %q: CheckHasServerAccess(%q) = %v, want %v", tc.name, tc.server, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestMcpClient_AllowedGroupNamesAndWithExpandedServers(t *testing.T) {
+	orig := &McpClient{
+		Name:      "agent-1",
+		AllowList: datatypes.JSON(`["group:dev","jira","group:dev","group:ops","group: "]`),
+	}
+	groups := orig.AllowedGroupNames()
+	if len(groups) != 2 || groups[0] != "dev" || groups[1] != "ops" {
+		t.Fatalf("AllowedGroupNames() = %v, want [dev ops]", groups)
+	}
+
+	expanded := orig.WithExpandedServers([]string{"wiki", "jira", "group:ignored"})
+	if !expanded.CheckHasServerAccess("wiki") || !expanded.CheckHasServerAccess("jira") {
+		t.Fatalf("expected expanded client to allow wiki and jira, allow_list=%s", string(expanded.AllowList))
+	}
+	if expanded.CheckHasServerAccess("other") {
+		t.Fatalf("expected expanded client to deny other")
+	}
+	// Original client must remain untouched (immutable).
+	if orig.CheckHasServerAccess("wiki") {
+		t.Fatalf("original client AllowList was unexpectedly mutated: %s", string(orig.AllowList))
 	}
 }

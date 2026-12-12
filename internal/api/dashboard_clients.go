@@ -9,15 +9,17 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/mcpjungle/mcpjungle/internal/model"
+	"github.com/mcpjungle/mcpjungle/pkg/types"
 )
 
 type dashboardMcpClientSummary struct {
-	Name         string    `json:"name"`
-	Description  string    `json:"description"`
-	AllowList    []string  `json:"allow_list"`
-	TokenPreview string    `json:"token_preview"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	Name            string    `json:"name"`
+	Description     string    `json:"description"`
+	AllowList       []string  `json:"allow_list"`
+	ResolvedServers []string  `json:"resolved_servers,omitempty"`
+	TokenPreview    string    `json:"token_preview"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type dashboardMcpClientWithToken struct {
@@ -68,14 +70,31 @@ func normalizeAllowList(in []string) []string {
 	return out
 }
 
-func toDashboardClientSummary(c *model.McpClient) dashboardMcpClientSummary {
+func (s *Server) toDashboardClientSummary(c *model.McpClient) dashboardMcpClientSummary {
+	allowList := parseAllowListJSON(c.AllowList)
+	var resolved []string
+	if len(c.AllowedGroupNames()) > 0 {
+		expanded := s.expandClientGroupAllowList(c)
+		seen := make(map[string]struct{})
+		for _, entry := range parseAllowListJSON(expanded.AllowList) {
+			if strings.HasPrefix(entry, types.AllowToolGroupPrefix) {
+				continue
+			}
+			if _, dup := seen[entry]; !dup {
+				seen[entry] = struct{}{}
+				resolved = append(resolved, entry)
+			}
+		}
+		sort.Strings(resolved)
+	}
 	return dashboardMcpClientSummary{
-		Name:         c.Name,
-		Description:  c.Description,
-		AllowList:    parseAllowListJSON(c.AllowList),
-		TokenPreview: maskAccessToken(c.AccessToken),
-		CreatedAt:    c.CreatedAt.UTC(),
-		UpdatedAt:    c.UpdatedAt.UTC(),
+		Name:            c.Name,
+		Description:     c.Description,
+		AllowList:       allowList,
+		ResolvedServers: resolved,
+		TokenPreview:    maskAccessToken(c.AccessToken),
+		CreatedAt:       c.CreatedAt.UTC(),
+		UpdatedAt:       c.UpdatedAt.UTC(),
 	}
 }
 
@@ -91,7 +110,7 @@ func (s *Server) dashboardListClientsHandler() gin.HandlerFunc {
 		})
 		items := make([]dashboardMcpClientSummary, 0, len(clients))
 		for _, cl := range clients {
-			items = append(items, toDashboardClientSummary(cl))
+			items = append(items, s.toDashboardClientSummary(cl))
 		}
 		c.JSON(http.StatusOK, dashboardMcpClientsResponse{Clients: items})
 	}
@@ -133,7 +152,7 @@ func (s *Server) dashboardCreateClientHandler() gin.HandlerFunc {
 		}
 
 		c.JSON(http.StatusCreated, dashboardMcpClientWithToken{
-			dashboardMcpClientSummary: toDashboardClientSummary(created),
+			dashboardMcpClientSummary: s.toDashboardClientSummary(created),
 			AccessToken:               created.AccessToken,
 		})
 	}
@@ -164,7 +183,7 @@ func (s *Server) dashboardUpdateClientHandler() gin.HandlerFunc {
 			handleServiceError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, toDashboardClientSummary(updated))
+		c.JSON(http.StatusOK, s.toDashboardClientSummary(updated))
 	}
 }
 
@@ -187,7 +206,7 @@ func (s *Server) dashboardRotateClientTokenHandler() gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, dashboardMcpClientWithToken{
-			dashboardMcpClientSummary: toDashboardClientSummary(updated),
+			dashboardMcpClientSummary: s.toDashboardClientSummary(updated),
 			AccessToken:               updated.AccessToken,
 		})
 	}

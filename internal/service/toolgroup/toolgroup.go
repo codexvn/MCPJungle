@@ -8,6 +8,7 @@ import (
 	"log"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -247,6 +248,29 @@ func (s *ToolGroupService) ResolveEffectiveTools(name string) ([]string, error) 
 
 	sort.Strings(tools)
 	return tools, nil
+}
+
+// ResolveEffectiveServers returns the sorted distinct MCP server names referenced by
+// the current effective tools of a tool group.
+func (s *ToolGroupService) ResolveEffectiveServers(name string) ([]string, error) {
+	tools, err := s.ResolveEffectiveTools(name)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{})
+	servers := make([]string, 0)
+	for _, canonical := range tools {
+		srv, _, ok := strings.Cut(canonical, "__")
+		if !ok || srv == "" {
+			continue
+		}
+		if _, dup := seen[srv]; !dup {
+			seen[srv] = struct{}{}
+			servers = append(servers, srv)
+		}
+	}
+	sort.Strings(servers)
+	return servers, nil
 }
 
 // NewDiscoveryMCPServer creates a discovery-mode MCP server scoped to the

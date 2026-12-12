@@ -183,8 +183,11 @@ func (s *Server) checkAuthForMcpProxyAccess() gin.HandlerFunc {
 			} else if meta.ClientName != client.Name && !strings.HasPrefix(meta.ClientName, clientPrefix) {
 				meta.ClientName = fmt.Sprintf("%s (%s)", client.Name, meta.ClientName)
 			}
+			// Dynamically expand any "group:<name>" bindings into concrete server names
+			// for this request so Tool Group updates take effect immediately without editing client ACLs.
+			effectiveClient := s.expandClientGroupAllowList(client)
 			// inject the authenticated MCP client in context for the proxy to use
-			ctx = context.WithValue(c.Request.Context(), "client", client)
+			ctx = context.WithValue(c.Request.Context(), "client", effectiveClient)
 			c.Request = c.Request.WithContext(ctx)
 		}
 
@@ -293,4 +296,26 @@ func (s *Server) extractInboundRequestMeta(c *gin.Context) (*calllog.RequestMeta
 	}
 
 	return meta, isInitialize
+}
+
+// expandClientGroupAllowList resolves any dynamic "group:<name>" entries in client.AllowList
+// into their current effective MCP server names for this request.
+// Missing or empty groups are skipped (fail-closed), and the original client struct is untouched.
+func (s *Server) expandClientGroupAllowList(client *model.McpClient) *model.McpClient {
+	if client == nil || s.toolGroupService == nil {
+		return client
+	}
+	groupNames := client.AllowedGroupNames()
+	if len(groupNames) == 0 {
+		return client
+	}
+	var extraServers []string
+	for _, groupName := range groupNames {
+		servers, err := s.toolGroupService.ResolveEffectiveServers(groupName)
+		if err != nil || len(servers) == 0 {
+			continue
+		}
+		extraServers = append(extraServers, servers...)
+	}
+	return client.WithExpandedServers(extraServers)
 }
