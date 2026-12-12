@@ -25,6 +25,10 @@ func (s *Server) registerInitServerHandler() gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Server is already initialized"})
 			return
 		}
+		// Refresh global discovery proxy instructions & catalog now that the server mode is known
+		// (so Enterprise mode omits server names from shared global metadata immediately without a restart).
+		s.refreshDiscoveryHandlers()
+
 		if req.Mode == model.ModeDev {
 			// If the server was successfully initialized and the mode is dev,
 			// return a success message without creating an admin user

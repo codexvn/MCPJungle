@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import logoUrl from "@repo-assets/logo.png";
-import { api } from "@/lib/api";
+import { api, setUnauthorizedHandler } from "@/lib/api";
 import type {
   AppSection,
+  DashboardAuthStatusResponse,
   DashboardCreateToolGroupInput,
   DashboardDiagnosticsResponse,
   DashboardOAuthAuthorizationRequired,
@@ -22,6 +23,7 @@ import type {
   DashboardTool,
   DashboardToolsResponse,
 } from "@/lib/types";
+import { ClientsSection } from "@/components/ClientsSection";
 import { CopyButton } from "@/components/CopyButton";
 import { EmptyStateCard } from "@/components/EmptyStateCard";
 import { LogsSection } from "@/components/LogsSection";
@@ -115,6 +117,10 @@ const sectionMeta: Record<AppSection, { title: string; subtitle: string }> = {
   tool_groups: {
     title: "Tool Groups",
     subtitle: "",
+  },
+  clients: {
+    title: "Clients",
+    subtitle: "Issue scoped MCP Client tokens and manage server access allow-lists.",
   },
   prompts: {
     title: "Prompts",
@@ -485,8 +491,14 @@ function createInitialToolGroupForm(): ToolGroupFormState {
 }
 
 export default function App() {
+  const [authStatus, setAuthStatus] = useState<DashboardAuthStatusResponse | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [loginToken, setLoginToken] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState("");
+
   const [section, setSection] = useState<AppSection>("servers");
-  const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [loadState, setLoadState] = useState<LoadState>("idle");
   const [errorMessage, setErrorMessage] = useState("");
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
   const [data, setData] = useState<DashboardData>({});
@@ -509,7 +521,7 @@ export default function App() {
   const [toolGroupError, setToolGroupError] = useState("");
   const [busyKeys, setBusyKeys] = useState<Record<string, boolean>>({});
 
-  async function loadDashboardData(silent = false) {
+  const loadDashboardData = useCallback(async (silent = false) => {
     if (!silent) {
       setLoadState("loading");
     }
@@ -542,11 +554,78 @@ export default function App() {
       setErrorMessage(message);
       setLoadState("error");
     }
-  }
+  }, []);
+
+  const checkAuthStatus = useCallback(async () => {
+    setAuthChecking(true);
+    setLoginError("");
+    try {
+      const status = await api.authStatus();
+      setAuthStatus(status);
+      if (status.initialized && (!status.auth_required || status.authenticated)) {
+        await loadDashboardData();
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to contact MCPJungle server";
+      setErrorMessage(message);
+      setLoadState("error");
+    } finally {
+      setAuthChecking(false);
+    }
+  }, [loadDashboardData]);
 
   useEffect(() => {
-    void loadDashboardData();
+    void checkAuthStatus();
+  }, [checkAuthStatus]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthStatus((prev) =>
+        prev ? { ...prev, auth_required: true, authenticated: false, user: undefined } : prev,
+      );
+      setData({});
+      setFeedback(null);
+      setLoginError("Your admin session has expired or was invalidated. Please sign in again.");
+    });
+    return () => setUnauthorizedHandler(null);
   }, []);
+
+  async function handleAdminLogin(e: React.FormEvent) {
+    e.preventDefault();
+    const token = loginToken.trim();
+    if (!token) {
+      setLoginError("Admin access token is required.");
+      return;
+    }
+    setLoginError("");
+    setLoginBusy(true);
+    try {
+      const status = await api.authLogin(token);
+      setAuthStatus(status);
+      setLoginToken("");
+      await loadDashboardData();
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "Sign in failed");
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function handleAdminLogout() {
+    try {
+      await api.authLogout();
+    } catch {
+      // ignore logout transport error and clear local state anyway
+    }
+    setAuthStatus((prev) =>
+      prev ? { ...prev, authenticated: false, user: undefined } : prev,
+    );
+    setData({});
+    setFeedback(null);
+    setErrorMessage("");
+    setLoadState("idle");
+    setSection("servers");
+  }
 
   const filteredServers = useMemo(() => {
     const servers = data.servers?.servers ?? [];
@@ -991,9 +1070,110 @@ export default function App() {
     }
   }
 
+  const isEnterpriseMode = Boolean(authStatus?.auth_required);
+
+  if (authChecking) {
+    return (
+      <div className="auth-gate-shell">
+        <section className="panel auth-gate-card">
+          <div className="brand-lockup">
+            <img alt="MCPJungle logo" className="brand-logo" src={logoUrl} />
+            <div className="brand-title-row">
+              <p className="brand-title">MCPJungle</p>
+              <span className="brand-beta">Dashboard</span>
+            </div>
+          </div>
+          <h2>Connecting to MCPJungle...</h2>
+          <p className="table-secondary">Checking server mode and session status.</p>
+        </section>
+      </div>
+    );
+  }
+
+  if (authStatus && !authStatus.initialized) {
+    return (
+      <div className="auth-gate-shell">
+        <section className="panel auth-gate-card">
+          <div className="brand-lockup">
+            <img alt="MCPJungle logo" className="brand-logo" src={logoUrl} />
+            <div className="brand-title-row">
+              <p className="brand-title">MCPJungle</p>
+              <span className="brand-beta">Setup</span>
+            </div>
+          </div>
+          <h2>Server Not Initialized</h2>
+          <p className="table-secondary">
+            Initialize the MCPJungle server using the CLI before opening the dashboard. In Enterprise mode,
+            initialization outputs your Admin Access Token.
+          </p>
+          <div className="command-chip">
+            <code>mcpjungle init-server</code>
+            <CopyButton ariaLabel="Copy init command" title="Copy init command" value="mcpjungle init-server" />
+          </div>
+          <div className="auth-gate-actions">
+            <button
+              className="primary-action"
+              onClick={() => void checkAuthStatus()}
+              type="button"
+            >
+              Retry Connection
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (authStatus?.auth_required && !authStatus.authenticated) {
+    return (
+      <div className="auth-gate-shell">
+        <section className="panel auth-gate-card">
+          <div className="brand-lockup">
+            <img alt="MCPJungle logo" className="brand-logo" src={logoUrl} />
+            <div className="brand-title-row">
+              <p className="brand-title">MCPJungle</p>
+              <span className="brand-beta auth-mode-pill">Enterprise</span>
+            </div>
+          </div>
+          <h2>Admin Sign In</h2>
+          <p className="table-secondary">
+            Enter your MCPJungle Admin Access Token to open the Enterprise Dashboard. Sessions are stored in an
+            HttpOnly cookie.
+          </p>
+          <form className="auth-login-form" onSubmit={(e) => void handleAdminLogin(e)}>
+            <label className="form-field">
+              <span>Admin Access Token</span>
+              <input
+                autoFocus
+                className="table-filter form-input"
+                onChange={(e) => setLoginToken(e.target.value)}
+                placeholder="Paste admin access token..."
+                type="password"
+                value={loginToken}
+              />
+            </label>
+            {loginError ? <p className="form-error">{loginError}</p> : null}
+            <button
+              className="primary-action auth-submit-btn"
+              disabled={loginBusy}
+              type="submit"
+            >
+              {loginBusy ? "Signing in..." : "Sign In"}
+            </button>
+          </form>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
-      <NavSidebar active={section} logoUrl={logoUrl} onSelect={setSection} />
+      <NavSidebar
+        active={section}
+        logoUrl={logoUrl}
+        onSelect={setSection}
+        showClients={isEnterpriseMode}
+      />
       <main className="main-shell">
         <header className="topbar">
           <div>
@@ -1003,6 +1183,11 @@ export default function App() {
             ) : null}
           </div>
           <div className="topbar-meta">
+            {isEnterpriseMode ? (
+              <span className="version-chip enterprise-mode-chip">
+                {`Enterprise · ${authStatus?.user?.username ?? "admin"}`}
+              </span>
+            ) : null}
             {overview?.version ? (
               <span className="version-chip">{`Server version ${shortVersion(overview.version)}`}</span>
             ) : null}
@@ -1012,6 +1197,15 @@ export default function App() {
                 <code title={overview.endpoints[0].url}>{overview.endpoints[0].url}</code>
                 <CopyButton ariaLabel="Copy endpoint" title="Copy endpoint" value={overview.endpoints[0].url} />
               </div>
+            ) : null}
+            {isEnterpriseMode ? (
+              <button
+                className="secondary-action"
+                onClick={() => void handleAdminLogout()}
+                type="button"
+              >
+                Sign Out
+              </button>
             ) : null}
           </div>
         </header>
@@ -1855,6 +2049,15 @@ export default function App() {
                   </table>
                 )}
               </SectionCard>
+            ) : null}
+
+            {section === "clients" && isEnterpriseMode ? (
+              <ClientsSection
+                onFeedback={(tone, message) => setFeedback({ tone, message })}
+                primaryEndpoint={overview?.endpoints[0]?.url ?? `${window.location.origin}/mcp`}
+                servers={data.servers?.servers ?? []}
+                toolGroups={data.toolGroups?.tool_groups ?? []}
+              />
             ) : null}
 
             {section === "logs" ? (

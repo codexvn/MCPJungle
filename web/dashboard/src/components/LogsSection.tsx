@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type DashboardLogQueryParams } from "@/lib/api";
+import { api, notifyUnauthorized, type DashboardLogQueryParams } from "@/lib/api";
 import type {
   DashboardLogArchiveFile,
   DashboardLogArchivesResponse,
@@ -623,7 +623,10 @@ export function LogsSection({
       return;
     }
     const es = new EventSource("/api/dashboard/logs/stream");
+    let disposed = false;
     let refreshTimer: number | null = null;
+    let authCheckInFlight = false;
+    let lastAuthCheckAt = 0;
 
     const scheduleFilteredRefresh = () => {
       if (refreshTimer !== null) return;
@@ -634,7 +637,31 @@ export function LogsSection({
     };
 
     es.onopen = () => setSseConnected(true);
-    es.onerror = () => setSseConnected(false);
+    es.onerror = () => {
+      setSseConnected(false);
+      // EventSource does not expose HTTP status codes; verify auth status on disconnect
+      // so an expired or revoked Enterprise session redirects to sign-in immediately.
+      const now = Date.now();
+      if (disposed || authCheckInFlight || now - lastAuthCheckAt < 2000) {
+        return;
+      }
+      authCheckInFlight = true;
+      lastAuthCheckAt = now;
+      void api
+        .authStatus()
+        .then((status) => {
+          if (!disposed && status.auth_required && !status.authenticated) {
+            es.close();
+            notifyUnauthorized();
+          }
+        })
+        .catch(() => {
+          // Transient network failure; allow EventSource to retry automatically.
+        })
+        .finally(() => {
+          authCheckInFlight = false;
+        });
+    };
 
     const handleEvent = (ev: MessageEvent) => {
       try {
@@ -715,6 +742,7 @@ export function LogsSection({
     es.addEventListener("archive_rolled", handleEvent);
 
     return () => {
+      disposed = true;
       if (refreshTimer !== null) {
         window.clearTimeout(refreshTimer);
       }

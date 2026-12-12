@@ -51,6 +51,18 @@ func (u *UserService) GetUserByAccessToken(token string) (*model.User, error) {
 	return &user, nil
 }
 
+// GetUserByUsername returns a user by username, or ErrNotFound if absent.
+func (u *UserService) GetUserByUsername(username string) (*model.User, error) {
+	var user model.User
+	if err := u.db.Where("username = ?", username).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("user not found: %w", apierrors.ErrNotFound)
+		}
+		return nil, fmt.Errorf("failed to look up user: %w", err)
+	}
+	return &user, nil
+}
+
 // CreateUser creates a new user with the specified username.
 // This method currently only supports creating a standard user, ie, user with the "user" role.
 func (u *UserService) CreateUser(input *model.User) (*model.User, error) {

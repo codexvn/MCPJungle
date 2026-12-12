@@ -173,9 +173,17 @@ func TestE2E_EnterpriseMode_SyncServerToolsRequiresAdmin(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
 	drain(resp)
 
-	// The dashboard route only exists in development mode.
+	// The dashboard route also requires admin authentication in Enterprise mode.
+	resp = env.do(t, http.MethodPost, "/api/dashboard/servers/everything/sync", nil, "")
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	drain(resp)
+
+	resp = env.do(t, http.MethodPost, "/api/dashboard/servers/everything/sync", nil, env.userToken)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	drain(resp)
+
 	resp = env.do(t, http.MethodPost, "/api/dashboard/servers/everything/sync", nil, env.adminToken)
-	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	drain(resp)
 
 	resp = syncServerTools(t, env, "everything", env.adminToken)

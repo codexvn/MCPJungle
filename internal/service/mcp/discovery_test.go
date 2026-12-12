@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
+	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mcpjungle/mcpjungle/internal/model"
 	"github.com/mcpjungle/mcpjungle/internal/telemetry"
@@ -730,4 +732,99 @@ func TestGlobalDiscoveryCatalog_EnterpriseModeDoesNotLeakServers(t *testing.T) {
 	if !strings.Contains(instructions, discoveryInstructionsPreamble) {
 		t.Fatalf("enterprise global discovery instructions missing preamble:\n%s", instructions)
 	}
+}
+
+func TestToolGroupDiscovery_EnterpriseFiltersHandshakeAndToolDescriptionsByClient(t *testing.T) {
+	db := setupDiscoveryTestDB(t)
+	seedDiscoveryFixture(t, db)
+	service := newDiscoveryTestService(t, db)
+
+	// Tool group contains tools from both jira and wiki, but this Enterprise client only has access to jira.
+	ctx := enterpriseClientContext(&model.McpClient{
+		Name:      "jira-only-agent",
+		AllowList: datatypes.JSON(`["jira"]`),
+	})
+	ds, err := service.NewToolGroupDiscoveryMCPServer(
+		ctx,
+		"mixed-group",
+		[]string{"jira__search", "wiki__confluence_search"},
+	)
+	if err != nil {
+		t.Fatalf("NewToolGroupDiscoveryMCPServer error = %v", err)
+	}
+
+	c, err := mcpclient.NewInProcessClient(ds)
+	if err != nil {
+		t.Fatalf("NewInProcessClient error = %v", err)
+	}
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("client.Start error = %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	initRes, err := c.Initialize(ctx, mcp.InitializeRequest{
+		Params: mcp.InitializeParams{
+			ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
+			ClientInfo:      mcp.Implementation{Name: "test-agent", Version: "1.0.0"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Initialize error = %v", err)
+	}
+	if !strings.Contains(initRes.Instructions, "**jira**") {
+		t.Fatalf("expected authorized server jira in group handshake instructions:\n%s", initRes.Instructions)
+	}
+	if strings.Contains(initRes.Instructions, "wiki") {
+		t.Fatalf("unauthorized server wiki leaked into group handshake instructions:\n%s", initRes.Instructions)
+	}
+
+	listed, err := c.ListTools(ctx, mcp.ListToolsRequest{})
+	if err != nil {
+		t.Fatalf("ListTools error = %v", err)
+	}
+	for _, tool := range listed.Tools {
+		if tool.Name == metaToolDiscoverTools {
+			if !strings.Contains(tool.Description, "**jira**") {
+				t.Fatalf("expected jira in discover_tools description:\n%s", tool.Description)
+			}
+			if strings.Contains(tool.Description, "wiki") {
+				t.Fatalf("unauthorized server wiki leaked into discover_tools description:\n%s", tool.Description)
+			}
+		}
+	}
+}
+
+func TestDiscoveryProxy_ConcurrentRebuildAndRefreshCatalog(t *testing.T) {
+	db := setupDiscoveryTestDB(t)
+	if err := db.AutoMigrate(&model.ServerConfig{}); err != nil {
+		t.Fatalf("failed to migrate ServerConfig: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	seedDiscoveryFixture(t, db)
+	svc := newDiscoveryTestService(t, db)
+	if _, err := svc.RebuildGlobalDiscoveryProxy(); err != nil {
+		t.Fatalf("initial RebuildGlobalDiscoveryProxy error = %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if _, err := svc.RebuildGlobalDiscoveryProxy(); err != nil {
+					t.Errorf("RebuildGlobalDiscoveryProxy error = %v", err)
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				svc.refreshGlobalDiscoveryCatalog()
+			}
+		}()
+	}
+	wg.Wait()
 }

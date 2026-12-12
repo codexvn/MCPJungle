@@ -28,9 +28,14 @@ func isDiscoveryModeRequest(c *gin.Context) bool {
 // modes share the same client identity and request context.
 func (s *Server) mcpProxyDispatchHandler(eager http.Handler) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if isDiscoveryModeRequest(c) && s.discoveryMcpHandler != nil {
-			s.discoveryMcpHandler.ServeHTTP(c.Writer, c.Request)
-			return
+		if isDiscoveryModeRequest(c) {
+			s.discoveryMu.RLock()
+			h := s.discoveryMcpHandler
+			s.discoveryMu.RUnlock()
+			if h != nil {
+				h.ServeHTTP(c.Writer, c.Request)
+				return
+			}
 		}
 		eager.ServeHTTP(c.Writer, c.Request)
 	}
@@ -42,10 +47,28 @@ func (s *Server) mcpProxyDispatchHandler(eager http.Handler) gin.HandlerFunc {
 // message routing never mixes the two servers.
 func (s *Server) sseProxyDispatchHandler(eager http.Handler) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if isDiscoveryModeRequest(c) && s.discoverySseHandler != nil {
-			s.discoverySseHandler.ServeHTTP(c.Writer, c.Request)
-			return
+		if isDiscoveryModeRequest(c) {
+			s.discoveryMu.RLock()
+			h := s.discoverySseHandler
+			s.discoveryMu.RUnlock()
+			if h != nil {
+				h.ServeHTTP(c.Writer, c.Request)
+				return
+			}
 		}
 		eager.ServeHTTP(c.Writer, c.Request)
+	}
+}
+
+func (s *Server) discoverySseMessageDispatchHandler() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		s.discoveryMu.RLock()
+		h := s.discoverySseMessageHandler
+		s.discoveryMu.RUnlock()
+		if h == nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "discovery SSE endpoint not available"})
+			return
+		}
+		h.ServeHTTP(c.Writer, c.Request)
 	}
 }

@@ -60,6 +60,9 @@ type Server struct {
 	mcpProxyServer    *server.MCPServer
 	sseMcpProxyServer *server.MCPServer
 
+	// discoveryMu guards discoveryMcpHandler, discoverySseHandler, and discoverySseMessageHandler
+	// so POST /init can rebuild the global discovery proxy without races.
+	discoveryMu sync.RWMutex
 	// discoveryMcpHandler serves the discovery-mode MCP server when a client
 	// opts in with the discovery mode query parameter on the MCP endpoint.
 	discoveryMcpHandler http.Handler
@@ -68,6 +71,10 @@ type Server struct {
 	// message endpoint so message routing never mixes with the eager SSE server.
 	discoverySseHandler        http.Handler
 	discoverySseMessageHandler http.Handler
+
+	// dashboardAuthMu guards revokedDashboardSessions (explicitly logged-out cookie JTIs).
+	dashboardAuthMu          sync.RWMutex
+	revokedDashboardSessions map[string]time.Time
 
 	mcpService       *mcp.MCPService
 	mcpClientService *mcpclient.McpClientService
@@ -119,19 +126,14 @@ func NewServer(opts *ServerOptions) (*Server, error) {
 		toolGroupService:      opts.ToolGroupService,
 		dashboardService:      opts.DashboardService,
 		callLogService:        opts.CallLogService,
-		otelProviders:         opts.OtelProviders,
-		metrics:               opts.Metrics,
-		dashboardOAuthResults: make(map[string]dashboardOAuthSessionResult),
+		otelProviders:            opts.OtelProviders,
+		metrics:                  opts.Metrics,
+		revokedDashboardSessions: make(map[string]time.Time),
+		dashboardOAuthResults:    make(map[string]dashboardOAuthSessionResult),
 	}
 
 	if s.mcpService != nil && s.mcpService.DiscoveryMcpProxyServer() != nil {
-		s.discoveryMcpHandler = server.NewStreamableHTTPServer(s.mcpService.DiscoveryMcpProxyServer())
-		discoverySseServer := server.NewSSEServer(
-			s.mcpService.DiscoveryMcpProxyServer(),
-			server.WithMessageEndpoint("/discovery/message"),
-		)
-		s.discoverySseHandler = discoverySseServer.SSEHandler()
-		s.discoverySseMessageHandler = discoverySseServer.MessageHandler()
+		s.bindDiscoveryHandlers(s.mcpService.DiscoveryMcpProxyServer())
 	}
 
 	// Set up the router after the server is fully initialized
@@ -142,6 +144,32 @@ func NewServer(opts *ServerOptions) (*Server, error) {
 	s.router = r
 
 	return s, nil
+}
+
+func (s *Server) bindDiscoveryHandlers(ds *server.MCPServer) {
+	if ds == nil {
+		return
+	}
+	s.discoveryMu.Lock()
+	defer s.discoveryMu.Unlock()
+	s.discoveryMcpHandler = server.NewStreamableHTTPServer(ds)
+	discoverySseServer := server.NewSSEServer(
+		ds,
+		server.WithMessageEndpoint("/discovery/message"),
+	)
+	s.discoverySseHandler = discoverySseServer.SSEHandler()
+	s.discoverySseMessageHandler = discoverySseServer.MessageHandler()
+}
+
+func (s *Server) refreshDiscoveryHandlers() {
+	if s.mcpService == nil {
+		return
+	}
+	ds, err := s.mcpService.RebuildGlobalDiscoveryProxy()
+	if err != nil {
+		return
+	}
+	s.bindDiscoveryHandlers(ds)
 }
 
 // IsInitialized returns true if the server is initialized
@@ -219,16 +247,17 @@ func (s *Server) setupRouter() (*gin.Engine, error) {
 	r.POST("/init", s.registerInitServerHandler())
 
 	requireEnterpriseMode := s.requireServerMode(model.ModeEnterprise)
-	requireDashboardMode := s.requireDashboardMode()
 
 	if s.dashboardService != nil {
 		dashboardFileServer, err := dashboardui.FileServer()
 		if err != nil {
 			return nil, err
 		}
-		r.GET("/", s.requireInitialized(), requireDashboardMode, gin.WrapH(dashboardFileServer))
-		r.GET("/index.html", s.requireInitialized(), requireDashboardMode, gin.WrapH(dashboardFileServer))
-		r.GET("/assets/*filepath", s.requireInitialized(), requireDashboardMode, gin.WrapH(dashboardFileServer))
+		// Serve the dashboard SPA in both Dev and Enterprise modes (and before init-server
+		// so operators see an initialization prompt instead of a raw 404).
+		r.GET("/", gin.WrapH(dashboardFileServer))
+		r.GET("/index.html", gin.WrapH(dashboardFileServer))
+		r.GET("/assets/*filepath", gin.WrapH(dashboardFileServer))
 	}
 
 	// Set up the MCP proxy server on /mcp. Clients can opt into the discovery-mode
@@ -264,12 +293,12 @@ func (s *Server) setupRouter() (*gin.Engine, error) {
 		s.checkAuthForMcpProxyAccess(),
 		gin.WrapH(sseServer.MessageHandler()),
 	)
-	if s.discoverySseMessageHandler != nil {
+	if s.mcpService != nil && s.mcpService.DiscoveryMcpProxyServer() != nil {
 		r.Any(
 			"/discovery/message",
 			s.requireInitialized(),
 			s.checkAuthForMcpProxyAccess(),
-			gin.WrapH(s.discoverySseMessageHandler),
+			s.discoverySseMessageDispatchHandler(),
 		)
 	}
 
@@ -323,6 +352,21 @@ func (s *Server) setupRouter() (*gin.Engine, error) {
 		adminAPI.POST("/servers/:name/enable", s.enableServerHandler())
 		adminAPI.POST("/servers/:name/disable", s.disableServerHandler())
 		adminAPI.POST("/servers/:name/sync", s.syncServerToolsHandler())
+		adminAPI.POST("/servers/sync-all", s.dashboardSyncAllServersHandler())
+		adminAPI.GET("/servers/sync-status", s.dashboardSyncStatusHandler())
+
+		// admin call logs, archives, and session inspection endpoints
+		adminAPI.GET("/logs", s.dashboardLogsHandler())
+		adminAPI.DELETE("/logs", s.dashboardLogsClearHandler())
+		adminAPI.GET("/logs/export", s.dashboardLogsExportHandler())
+		adminAPI.GET("/logs/archives", s.dashboardLogArchivesHandler())
+		adminAPI.POST("/logs/archives/roll", s.dashboardRollLogArchiveHandler())
+		adminAPI.GET("/logs/archives/:fileName/rows", s.dashboardArchiveRowsHandler())
+		adminAPI.GET("/logs/archives/:fileName/download", s.dashboardArchiveDownloadHandler())
+		adminAPI.DELETE("/logs/archives/:fileName", s.dashboardArchiveDeleteHandler())
+		adminAPI.GET("/logs/:id", s.dashboardLogDetailHandler())
+		adminAPI.GET("/sessions", s.dashboardSessionsHandler())
+		adminAPI.DELETE("/sessions/upstream/:serverName", s.dashboardInvalidateUpstreamSessionHandler())
 
 		// this endpoint is restricted to admins only because it can potentially expose sensitive information
 		// like bearer tokens.
@@ -388,16 +432,21 @@ func (s *Server) setupRouter() (*gin.Engine, error) {
 	}
 
 	if s.dashboardService != nil {
+		// Dashboard auth endpoints and OAuth callback (state-verified)
+		r.GET("/api/dashboard/auth/status", s.dashboardAuthStatusHandler())
+		r.POST("/api/dashboard/auth/login", s.requireInitialized(), s.dashboardAuthLoginHandler())
+		r.POST("/api/dashboard/auth/logout", s.dashboardAuthLogoutHandler())
+		r.GET("/api/dashboard/oauth/callback", s.requireInitialized(), s.dashboardOAuthCallbackHandler())
+
 		dashboardAPI := r.Group(
 			"/api/dashboard",
 			s.requireInitialized(),
-			requireDashboardMode,
+			s.requireDashboardAdminAuth(),
 		)
 		{
 			dashboardAPI.GET("/overview", s.dashboardOverviewHandler())
 			dashboardAPI.GET("/servers", s.dashboardServersHandler())
 			dashboardAPI.POST("/servers", s.dashboardRegisterServerHandler())
-			dashboardAPI.GET("/oauth/callback", s.dashboardOAuthCallbackHandler())
 			dashboardAPI.GET("/oauth/session/:id", s.dashboardOAuthSessionHandler())
 			dashboardAPI.DELETE("/servers/:name", s.dashboardDeleteServerHandler())
 			dashboardAPI.PATCH("/servers/:name/enabled", s.dashboardSetServerEnabledHandler())
@@ -414,6 +463,13 @@ func (s *Server) setupRouter() (*gin.Engine, error) {
 			dashboardAPI.PATCH("/prompts/:name/enabled", s.dashboardSetPromptEnabledHandler())
 			dashboardAPI.GET("/resources", s.dashboardResourcesHandler())
 			dashboardAPI.GET("/diagnostics", s.dashboardDiagnosticsHandler())
+
+			// Enterprise-mode MCP Client management
+			dashboardAPI.GET("/clients", requireEnterpriseMode, s.dashboardListClientsHandler())
+			dashboardAPI.POST("/clients", requireEnterpriseMode, s.dashboardCreateClientHandler())
+			dashboardAPI.PUT("/clients/:name", requireEnterpriseMode, s.dashboardUpdateClientHandler())
+			dashboardAPI.POST("/clients/:name/rotate-token", requireEnterpriseMode, s.dashboardRotateClientTokenHandler())
+			dashboardAPI.DELETE("/clients/:name", requireEnterpriseMode, s.dashboardDeleteClientHandler())
 
 			dashboardAPI.GET("/logs", s.dashboardLogsHandler())
 			dashboardAPI.DELETE("/logs", s.dashboardLogsClearHandler())

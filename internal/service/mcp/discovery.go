@@ -134,11 +134,10 @@ func (s *discoveryToolScope) allows(toolName string) bool {
 }
 
 // NewToolGroupDiscoveryMCPServer creates a discovery-mode MCP server scoped to
-// the effective tools of a tool group. The returned server exposes the same
-// discovery meta-tools as global discovery mode, but all discovery and execution
-// operations remain restricted to allowedToolNames.
+// the effective tools of a tool group and filtered by the caller's client allow-list
+// in Enterprise mode so handshakes and tool descriptions never disclose unauthorized servers.
 func (m *MCPService) NewToolGroupDiscoveryMCPServer(
-	groupName string, allowedToolNames []string,
+	ctx context.Context, groupName string, allowedToolNames []string,
 ) (*server.MCPServer, error) {
 	scope := newDiscoveryToolScope(allowedToolNames)
 	if len(scope.allowedTools) == 0 {
@@ -150,13 +149,30 @@ func (m *MCPService) NewToolGroupDiscoveryMCPServer(
 		return nil, fmt.Errorf("failed to load tool group discovery summaries: %w", err)
 	}
 
-	instructions := buildDiscoveryInstructions(summaries)
+	visible := filterServerSummariesByAccess(ctx, summaries)
+	instructions := buildDiscoveryInstructions(visible)
 	discoveryServer := newNamedDiscoveryMCPServer(
 		fmt.Sprintf("MCPJungle discovery proxy for tool group: %s", groupName),
 		instructions,
 	)
 	m.initDiscoveryToolsWithScope(discoveryServer, scope, instructions)
 	return discoveryServer, nil
+}
+
+// RebuildGlobalDiscoveryProxy rebuilds the global discovery MCPServer so both
+// handshake initialize.instructions and discover_tools.description reflect the
+// current server mode (for example right after POST /init switches to Enterprise mode).
+func (m *MCPService) RebuildGlobalDiscoveryProxy() (*server.MCPServer, error) {
+	instructions, err := m.buildGlobalDiscoveryInstructions()
+	if err != nil {
+		return nil, err
+	}
+	ds := newDiscoveryMCPServer(instructions)
+	m.initDiscoveryToolsWithScope(ds, nil, instructions)
+	m.mu.Lock()
+	m.discoveryMcpProxyServer = ds
+	m.mu.Unlock()
+	return ds, nil
 }
 
 // newDiscoveryMCPServer creates the MCP server that serves discovery-mode clients.
@@ -198,14 +214,15 @@ func (m *MCPService) initDiscoveryTools(instructions string) {
 // In Enterprise mode, the shared global catalog stays static to avoid leaking
 // unauthorized server names across clients.
 func (m *MCPService) refreshGlobalDiscoveryCatalog() {
-	if m.discoveryMcpProxyServer == nil || m.db == nil {
+	ds := m.DiscoveryMcpProxyServer()
+	if ds == nil || m.db == nil {
 		return
 	}
 	instructions, err := m.buildGlobalDiscoveryInstructions()
 	if err != nil {
 		return
 	}
-	m.registerDiscoverToolsMetaTool(m.discoveryMcpProxyServer, nil, instructions)
+	m.registerDiscoverToolsMetaTool(ds, nil, instructions)
 }
 
 func (m *MCPService) isEnterpriseMode() bool {

@@ -87,7 +87,7 @@ func TestDashboardBulkSyncEndpoints(t *testing.T) {
 	assert.Contains(t, w.Body.String(), `"trigger":"manual"`)
 }
 
-func TestDashboardBulkSyncHiddenInEnterpriseMode(t *testing.T) {
+func TestDashboardBulkSyncRequireAuthInEnterpriseMode(t *testing.T) {
 	srv := setupDashboardSyncTestServer(t, model.ModeEnterprise)
 
 	for _, tc := range []struct {
@@ -100,6 +100,6 @@ func TestDashboardBulkSyncHiddenInEnterpriseMode(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		srv.Router().ServeHTTP(w, req)
-		assert.Equal(t, http.StatusNotFound, w.Code, tc.path)
+		assert.Equal(t, http.StatusUnauthorized, w.Code, tc.path)
 	}
 }
