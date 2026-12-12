@@ -53,3 +53,7 @@ type McpClientConfig struct {
 // AllowAllMcpServers is a wildcard operator used to indicate that a mcp client has access to all mcp servers
 // in mcpjungle.
 const AllowAllMcpServers = "*"
+
+// AllowToolGroupPrefix is the prefix used in an MCP client's allow_list to dynamically bind
+// the client to all servers currently referenced by a Tool Group (e.g., "group:development").
+const AllowToolGroupPrefix = "group:"

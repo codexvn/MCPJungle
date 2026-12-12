@@ -357,6 +357,7 @@ export interface DashboardMcpClient {
   name: string;
   description: string;
   allow_list: string[];
+  resolved_servers?: string[];
   token_preview: string;
   created_at: string;
   updated_at: string;

@@ -2538,3 +2538,41 @@ button:disabled {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
 }
+
+/* Dynamic Tool Group bindings in MCP Clients */
+.clients-group-chip {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(9, 105, 218, 0.3);
+  background: #ddf4ff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #0550ae;
+}
+
+.clients-resolved-line {
+  margin-top: 4px;
+  font-size: 0.78rem;
+}
+
+.clients-acl-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.clients-acl-subhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+
+.clients-group-option.is-checked {
+  border-color: rgba(9, 105, 218, 0.45);
+  background: #eef6ff;
+}

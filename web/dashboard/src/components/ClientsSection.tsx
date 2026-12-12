@@ -9,6 +9,8 @@ import type {
 import { CopyButton } from "./CopyButton";
 import { SectionCard } from "./SectionCard";
 
+const GROUP_ALLOW_PREFIX = "group:";
+
 function formatShortDate(iso?: string) {
   if (!iso) return "-";
   const d = new Date(iso);
@@ -21,6 +23,7 @@ interface ClientFormState {
   name: string;
   description: string;
   allowAll: boolean;
+  selectedGroups: string[];
   selectedServers: string[];
   customServerInput: string;
   customToken: string;
@@ -32,6 +35,7 @@ function createEmptyClientForm(): ClientFormState {
     name: "",
     description: "",
     allowAll: false,
+    selectedGroups: [],
     selectedServers: [],
     customServerInput: "",
     customToken: "",
@@ -97,17 +101,26 @@ export function ClientsSection({
       (c) =>
         c.name.toLowerCase().includes(term) ||
         c.description.toLowerCase().includes(term) ||
-        c.allow_list.some((s) => s.toLowerCase().includes(term)),
+        c.allow_list.some((s) => s.toLowerCase().includes(term)) ||
+        (c.resolved_servers ?? []).some((s) => s.toLowerCase().includes(term)),
     );
   }, [clients, filter]);
 
   const allServerChoices = useMemo(() => {
     const merged = new Set<string>(registeredServerNames);
     for (const s of form.selectedServers) {
-      if (s !== "*") merged.add(s);
+      if (s !== "*" && !s.startsWith(GROUP_ALLOW_PREFIX)) merged.add(s);
     }
     return Array.from(merged).sort();
   }, [registeredServerNames, form.selectedServers]);
+
+  const allGroupChoices = useMemo(() => {
+    const merged = new Set<string>(toolGroups.map((g) => g.name));
+    for (const g of form.selectedGroups) {
+      if (g) merged.add(g);
+    }
+    return Array.from(merged).sort();
+  }, [toolGroups, form.selectedGroups]);
 
   function openCreateModal() {
     setForm(createEmptyClientForm());
@@ -117,18 +130,41 @@ export function ClientsSection({
 
   function openEditModal(client: DashboardMcpClient) {
     const allowAll = client.allow_list.includes("*");
-    const specific = client.allow_list.filter((s) => s !== "*");
+    const groups: string[] = [];
+    const specific: string[] = [];
+    for (const entry of client.allow_list) {
+      if (entry === "*") continue;
+      if (entry.startsWith(GROUP_ALLOW_PREFIX)) {
+        const gName = entry.slice(GROUP_ALLOW_PREFIX.length).trim();
+        if (gName && !groups.includes(gName)) groups.push(gName);
+      } else if (!specific.includes(entry)) {
+        specific.push(entry);
+      }
+    }
     setForm({
       mode: "edit",
       name: client.name,
       description: client.description || "",
       allowAll,
+      selectedGroups: groups,
       selectedServers: specific,
       customServerInput: "",
       customToken: "",
     });
     setFormError("");
     setModalOpen(true);
+  }
+
+  function toggleGroupInForm(groupName: string) {
+    setForm((prev) => {
+      const exists = prev.selectedGroups.includes(groupName);
+      return {
+        ...prev,
+        selectedGroups: exists
+          ? prev.selectedGroups.filter((g) => g !== groupName)
+          : [...prev.selectedGroups, groupName],
+      };
+    });
   }
 
   function toggleServerInForm(serverName: string) {
@@ -143,26 +179,23 @@ export function ClientsSection({
     });
   }
 
-  function importServersFromToolGroup(groupName: string) {
-    const group = toolGroups.find((g) => g.name === groupName);
-    if (!group) return;
-    const serversInGroup = new Set<string>();
-    for (const tool of group.tools) {
-      if (tool.server) serversInGroup.add(tool.server);
-    }
-    if (serversInGroup.size === 0) return;
-    setForm((prev) => ({
-      ...prev,
-      allowAll: false,
-      selectedServers: Array.from(new Set([...prev.selectedServers, ...serversInGroup])).sort(),
-    }));
-  }
-
   function addCustomServer() {
     const name = form.customServerInput.trim();
     if (!name) return;
     if (name === "*") {
       setForm((prev) => ({ ...prev, allowAll: true, customServerInput: "" }));
+      return;
+    }
+    if (name.startsWith(GROUP_ALLOW_PREFIX)) {
+      const gName = name.slice(GROUP_ALLOW_PREFIX.length).trim();
+      if (!gName) return;
+      setForm((prev) => ({
+        ...prev,
+        selectedGroups: prev.selectedGroups.includes(gName)
+          ? prev.selectedGroups
+          : [...prev.selectedGroups, gName],
+        customServerInput: "",
+      }));
       return;
     }
     setForm((prev) => ({
@@ -174,6 +207,19 @@ export function ClientsSection({
     }));
   }
 
+  function focusSnippetForClient(client: DashboardMcpClientWithToken) {
+    const boundGroups = client.allow_list
+      .filter((e) => e.startsWith(GROUP_ALLOW_PREFIX))
+      .map((e) => e.slice(GROUP_ALLOW_PREFIX.length).trim())
+      .filter(Boolean);
+    if (boundGroups.length === 1) {
+      setSnippetMode("group");
+      setSnippetGroup(boundGroups[0]);
+    } else {
+      setSnippetMode("discovery");
+    }
+  }
+
   async function handleSubmit() {
     const name = form.name.trim();
     if (!name) {
@@ -181,7 +227,12 @@ export function ClientsSection({
       return;
     }
 
-    const allowList = form.allowAll ? ["*"] : form.selectedServers;
+    const allowList = form.allowAll
+      ? ["*"]
+      : [
+          ...form.selectedGroups.map((g) => `${GROUP_ALLOW_PREFIX}${g}`),
+          ...form.selectedServers,
+        ];
     setFormError("");
     setSaving(true);
     try {
@@ -194,6 +245,7 @@ export function ClientsSection({
         });
         setModalOpen(false);
         setIssuedClient(created);
+        focusSnippetForClient(created);
         onFeedback("success", `MCP client "${created.name}" created.`);
       } else {
         await api.updateClient(name, {
@@ -222,6 +274,7 @@ export function ClientsSection({
     try {
       const rotated = await api.rotateClientToken(client.name);
       setIssuedClient(rotated);
+      focusSnippetForClient(rotated);
       onFeedback("success", `Access token rotated for "${client.name}".`);
       await loadClients();
     } catch (err) {
@@ -431,13 +484,29 @@ export function ClientsSection({
                           ) : client.allow_list.length === 0 ? (
                             <span className="status-badge status-muted">No servers allowed</span>
                           ) : (
-                            client.allow_list.map((srv) => (
-                              <code className="clients-server-chip" key={srv}>
-                                {srv}
-                              </code>
-                            ))
+                            client.allow_list.map((entry) => {
+                              const isGroup = entry.startsWith(GROUP_ALLOW_PREFIX);
+                              return (
+                                <code
+                                  className={isGroup ? "clients-group-chip" : "clients-server-chip"}
+                                  key={entry}
+                                  title={
+                                    isGroup
+                                      ? "Dynamic Tool Group binding (auto-expands servers on each request)"
+                                      : "Direct MCP server allow-list entry"
+                                  }
+                                >
+                                  {entry}
+                                </code>
+                              );
+                            })
                           )}
                         </div>
+                        {!hasAll && client.resolved_servers && client.resolved_servers.length > 0 ? (
+                          <div className="table-secondary clients-resolved-line">
+                            Effective servers: <code>{client.resolved_servers.join(", ")}</code>
+                          </div>
+                        ) : null}
                       </td>
                       <td>
                         <code>{client.token_preview || "••••••••"}</code>
@@ -549,54 +618,71 @@ export function ClientsSection({
 
                 {!form.allowAll ? (
                   <>
-                    {toolGroups.length > 0 ? (
-                      <div className="clients-group-import">
-                        <span className="table-secondary">Quick-add servers from a Tool Group:</span>
-                        <select
-                          aria-label="Import servers from tool group"
-                          className="table-filter compact-filter compact-select"
-                          defaultValue=""
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              importServersFromToolGroup(e.target.value);
-                              e.target.value = "";
-                            }
-                          }}
-                        >
-                          <option value="">Select tool group...</option>
-                          {toolGroups.map((g) => (
-                            <option key={g.name} value={g.name}>
-                              {g.name} ({g.tool_count} tools)
-                            </option>
-                          ))}
-                        </select>
+                    {allGroupChoices.length > 0 ? (
+                      <div className="clients-acl-subsection">
+                        <div className="clients-acl-subhead">
+                          <strong>Dynamic Tool Group Bindings (group:&lt;name&gt;)</strong>
+                          <span className="table-secondary">
+                            Auto-follows servers referenced by bound groups on every request
+                          </span>
+                        </div>
+                        <div className="clients-server-grid">
+                          {allGroupChoices.map((groupName) => {
+                            const checked = form.selectedGroups.includes(groupName);
+                            const grp = toolGroups.find((g) => g.name === groupName);
+                            return (
+                              <label
+                                className={`clients-checkbox-row clients-server-option clients-group-option ${checked ? "is-checked" : ""}`}
+                                key={groupName}
+                                title={
+                                  grp
+                                    ? `${grp.tool_count} tools across group "${groupName}"`
+                                    : `Dynamic binding group:${groupName}`
+                                }
+                              >
+                                <input
+                                  checked={checked}
+                                  onChange={() => toggleGroupInForm(groupName)}
+                                  type="checkbox"
+                                />
+                                <code>{`${GROUP_ALLOW_PREFIX}${groupName}`}</code>
+                              </label>
+                            );
+                          })}
+                        </div>
                       </div>
                     ) : null}
 
-                    {allServerChoices.length > 0 ? (
-                      <div className="clients-server-grid">
-                        {allServerChoices.map((srv) => {
-                          const checked = form.selectedServers.includes(srv);
-                          return (
-                            <label
-                              className={`clients-checkbox-row clients-server-option ${checked ? "is-checked" : ""}`}
-                              key={srv}
-                            >
-                              <input
-                                checked={checked}
-                                onChange={() => toggleServerInForm(srv)}
-                                type="checkbox"
-                              />
-                              <code>{srv}</code>
-                            </label>
-                          );
-                        })}
+                    <div className="clients-acl-subsection">
+                      <div className="clients-acl-subhead">
+                        <strong>Direct MCP Servers</strong>
+                        <span className="table-secondary">Explicit server names</span>
                       </div>
-                    ) : (
-                      <p className="empty-inline">
-                        No servers registered yet. Add a server name below to pre-authorize it.
-                      </p>
-                    )}
+                      {allServerChoices.length > 0 ? (
+                        <div className="clients-server-grid">
+                          {allServerChoices.map((srv) => {
+                            const checked = form.selectedServers.includes(srv);
+                            return (
+                              <label
+                                className={`clients-checkbox-row clients-server-option ${checked ? "is-checked" : ""}`}
+                                key={srv}
+                              >
+                                <input
+                                  checked={checked}
+                                  onChange={() => toggleServerInForm(srv)}
+                                  type="checkbox"
+                                />
+                                <code>{srv}</code>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="empty-inline">
+                          No servers registered yet. Add a server name or <code>group:&lt;name&gt;</code> below.
+                        </p>
+                      )}
+                    </div>
 
                     <div className="clients-custom-add">
                       <input
@@ -610,7 +696,7 @@ export function ClientsSection({
                             addCustomServer();
                           }
                         }}
-                        placeholder="Add custom server name..."
+                        placeholder="Add server name or group:<name>..."
                         value={form.customServerInput}
                       />
                       <button
