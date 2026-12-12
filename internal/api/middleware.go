@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -165,15 +166,24 @@ func (s *Server) checkAuthForMcpProxyAccess() gin.HandlerFunc {
 		c.Request = c.Request.WithContext(ctx)
 
 		if m != model.ModeDev {
-			authHeader := c.GetHeader("Authorization")
-			token := strings.TrimPrefix(authHeader, "Bearer ")
-			if token == "" {
+			token, ok := extractAuthSchemeToken(c.GetHeader("Authorization"), "Bearer")
+			if !ok {
+				metaURL := externalBaseURL(c) + "/.well-known/oauth-protected-resource" + c.Request.URL.Path
+				c.Header("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s"`, metaURL))
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing MCP client access token"})
 				return
 			}
-			client, err := s.mcpClientService.GetClientByToken(token)
+			client, boundResource, err := s.mcpClientService.GetClientByBearerTokenWithMeta(token, meta.ClientIP, meta.UserAgent)
 			if err != nil {
+				metaURL := externalBaseURL(c) + "/.well-known/oauth-protected-resource" + c.Request.URL.Path
+				c.Header("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s", error="invalid_token"`, metaURL))
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid MCP client token"})
+				return
+			}
+			if !isResourceAuthorizedForPath(boundResource, c.Request.URL.Path) {
+				metaURL := externalBaseURL(c) + "/.well-known/oauth-protected-resource" + c.Request.URL.Path
+				c.Header("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s", error="insufficient_scope"`, metaURL))
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "OAuth token is not authorized for this MCP resource endpoint"})
 				return
 			}
 
@@ -318,4 +328,36 @@ func (s *Server) expandClientGroupAllowList(client *model.McpClient) *model.McpC
 		extraServers = append(extraServers, servers...)
 	}
 	return client.WithExpandedServers(extraServers)
+}
+
+// isResourceAuthorizedForPath enforces RFC 8707 resource binding for OAuth 2.1 access tokens.
+// An empty boundResource allows any MCP endpoint permitted by the client's ACL.
+func isResourceAuthorizedForPath(boundResource, reqPath string) bool {
+	boundResource = strings.TrimSpace(boundResource)
+	if boundResource == "" {
+		return true
+	}
+	parsed, err := url.Parse(boundResource)
+	if err != nil {
+		return false
+	}
+	resPath := strings.TrimSuffix(parsed.Path, "/")
+	if resPath == "" {
+		return true
+	}
+	curPath := strings.TrimSuffix(reqPath, "/")
+	if curPath == resPath {
+		return true
+	}
+	// Allow companion SSE message endpoints belonging to the same bound SSE resource.
+	if resPath == "/sse" && (curPath == "/message" || curPath == "/discovery/message") {
+		return true
+	}
+	if strings.HasSuffix(resPath, "/sse") {
+		prefix := strings.TrimSuffix(resPath, "/sse")
+		if curPath == prefix+"/message" {
+			return true
+		}
+	}
+	return false
 }

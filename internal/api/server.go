@@ -75,6 +75,8 @@ type Server struct {
 	// dashboardAuthMu guards revokedDashboardSessions (explicitly logged-out cookie JTIs).
 	dashboardAuthMu          sync.RWMutex
 	revokedDashboardSessions map[string]time.Time
+	oauthCSRFKey             []byte
+	authLimiter              *authFailureLimiter
 
 	mcpService       *mcp.MCPService
 	mcpClientService *mcpclient.McpClientService
@@ -129,6 +131,8 @@ func NewServer(opts *ServerOptions) (*Server, error) {
 		otelProviders:            opts.OtelProviders,
 		metrics:                  opts.Metrics,
 		revokedDashboardSessions: make(map[string]time.Time),
+		oauthCSRFKey:             generateRandomKey(32),
+		authLimiter:              newAuthFailureLimiter(),
 		dashboardOAuthResults:    make(map[string]dashboardOAuthSessionResult),
 	}
 
@@ -247,6 +251,16 @@ func (s *Server) setupRouter() (*gin.Engine, error) {
 	r.POST("/init", s.registerInitServerHandler())
 
 	requireEnterpriseMode := s.requireServerMode(model.ModeEnterprise)
+
+	// Built-in OAuth 2.1 + PKCE Authorization Server endpoints (Enterprise mode only;
+	// metadata endpoints return 404 in Development mode so dev clients connect without OAuth).
+	r.GET("/.well-known/oauth-protected-resource", s.oauthProtectedResourceMetadataHandler())
+	r.GET("/.well-known/oauth-protected-resource/*resourcePath", s.oauthProtectedResourceMetadataHandler())
+	r.GET("/.well-known/oauth-authorization-server", s.oauthAuthorizationServerMetadataHandler())
+	r.GET("/oauth/authorize", s.requireInitialized(), requireEnterpriseMode, s.oauthAuthorizeGetHandler())
+	r.POST("/oauth/authorize", s.requireInitialized(), requireEnterpriseMode, s.oauthAuthorizePostHandler())
+	r.POST("/oauth/token", s.requireInitialized(), requireEnterpriseMode, s.oauthTokenHandler())
+	r.POST("/oauth/revoke", s.requireInitialized(), requireEnterpriseMode, s.oauthRevokeHandler())
 
 	if s.dashboardService != nil {
 		dashboardFileServer, err := dashboardui.FileServer()
@@ -470,7 +484,15 @@ func (s *Server) setupRouter() (*gin.Engine, error) {
 			dashboardAPI.POST("/clients", requireEnterpriseMode, s.dashboardCreateClientHandler())
 			dashboardAPI.PUT("/clients/:name", requireEnterpriseMode, s.dashboardUpdateClientHandler())
 			dashboardAPI.POST("/clients/:name/rotate-token", requireEnterpriseMode, s.dashboardRotateClientTokenHandler())
+			dashboardAPI.POST("/clients/:name/oauth", requireEnterpriseMode, s.dashboardProvisionClientOAuthHandler())
+			dashboardAPI.DELETE("/clients/:name/oauth", requireEnterpriseMode, s.dashboardDisableClientOAuthHandler())
+			dashboardAPI.POST("/clients/:name/oauth/secrets", requireEnterpriseMode, s.dashboardCreateClientOAuthSecretHandler())
+			dashboardAPI.DELETE("/clients/:name/oauth/secrets/:secretId", requireEnterpriseMode, s.dashboardDeleteClientOAuthSecretHandler())
+			dashboardAPI.POST("/clients/:name/oauth/revoke-tokens", requireEnterpriseMode, s.dashboardRevokeClientOAuthTokensHandler())
+			dashboardAPI.GET("/clients/:name/oauth/grants", requireEnterpriseMode, s.dashboardListClientOAuthGrantsHandler())
+			dashboardAPI.DELETE("/clients/:name/oauth/grants/:familyId", requireEnterpriseMode, s.dashboardRevokeClientOAuthGrantHandler())
 			dashboardAPI.DELETE("/clients/:name", requireEnterpriseMode, s.dashboardDeleteClientHandler())
+			dashboardAPI.GET("/oauth/grants", requireEnterpriseMode, s.dashboardListAllOAuthGrantsHandler())
 
 			dashboardAPI.GET("/logs", s.dashboardLogsHandler())
 			dashboardAPI.DELETE("/logs", s.dashboardLogsClearHandler())

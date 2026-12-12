@@ -509,6 +509,7 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState("");
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
   const [data, setData] = useState<DashboardData>({});
+  const [clientNames, setClientNames] = useState<string[]>([]);
   const [serverFilter, setServerFilter] = useState("");
   const [toolFilter, setToolFilter] = useState("");
   const [toolServerFilter, setToolServerFilter] = useState("all");
@@ -1201,6 +1202,27 @@ export default function App() {
   }
 
   const isEnterpriseMode = Boolean(authStatus?.auth_required);
+
+  useEffect(() => {
+    if (!isEnterpriseMode || !authStatus?.authenticated) {
+      setClientNames([]);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .clients()
+      .then((resp) => {
+        if (!cancelled) {
+          setClientNames((resp.clients ?? []).map((c) => c.name));
+        }
+      })
+      .catch(() => {
+        // Ignore transient client list lookup failures for log autocomplete hints.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isEnterpriseMode, authStatus?.authenticated]);
 
   if (authChecking) {
     return (
@@ -2278,6 +2300,7 @@ export default function App() {
 
             {section === "clients" && isEnterpriseMode ? (
               <ClientsSection
+                onClientsChanged={setClientNames}
                 onFeedback={(tone, message) => setFeedback({ tone, message })}
                 primaryEndpoint={overview?.endpoints[0]?.url ?? `${window.location.origin}/mcp`}
                 servers={data.servers?.servers ?? []}
@@ -2287,6 +2310,7 @@ export default function App() {
 
             {section === "logs" ? (
               <LogsSection
+                extraClients={clientNames}
                 onFeedback={(tone, message) => setFeedback({ tone, message })}
               />
             ) : null}

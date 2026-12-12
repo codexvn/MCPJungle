@@ -2656,6 +2656,357 @@ button:disabled {
   margin-top: 10px;
 }
 
+/* Clients OAuth 2.1 controls */
+.clients-creds-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.84rem;
+}
+
+.clients-oauth-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.clients-oauth-banner {
+  border-color: rgba(9, 105, 218, 0.35);
+}
+
+.clients-oauth-cred-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.clients-oauth-cred-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.clients-oauth-cred-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.clients-oauth-info-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #f6f8fa;
+  font-size: 0.88rem;
+}
+
+.clients-oauth-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.clients-oauth-textarea {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.82rem;
+  resize: vertical;
+  min-height: 84px;
+}
+
+.clients-oauth-footer {
+  flex-wrap: wrap;
+}
+
+/* Clients workspace, drawer & OAuth grants */
+.clients-pane-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.clients-search-input {
+  width: min(380px, 100%);
+}
+
+.clients-auth-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+
+.clients-auth-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #f6f8fa;
+  color: var(--muted);
+}
+
+.clients-oauth-badge-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.clients-oauth-off {
+  font-size: 0.78rem;
+}
+
+.clients-manage-drawer {
+  width: min(640px, 94vw);
+}
+
+.clients-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.clients-drawer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.clients-cred-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.clients-cred-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.clients-cred-card-head h4 {
+  margin: 0 0 2px;
+  font-size: 0.96rem;
+}
+
+.clients-cred-card-head p {
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.clients-one-time-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(31, 136, 61, 0.35);
+  background: #f6fff8;
+}
+
+.clients-one-time-oauth {
+  border-color: rgba(9, 105, 218, 0.35);
+  background: #f0f7ff;
+}
+
+.clients-one-time-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.86rem;
+}
+
+.clients-grant-resource {
+  font-size: 0.82rem;
+  word-break: break-all;
+}
+
+.clients-grant-ua {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.76rem;
+}
+
+.clients-grant-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.clients-grant-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f6f8fa;
+}
+
+.clients-grant-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.clients-grant-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.clients-grant-meta > div {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+}
+
+.clients-grant-meta dt {
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.clients-grant-meta dd {
+  margin: 0;
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Quick Connect URLs & Multi-Secret OAuth list */
+.clients-connect-card {
+  background: #f8fafc;
+}
+
+.clients-connect-origin-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.clients-origin-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.clients-origin-chip {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  color: var(--muted);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.clients-origin-chip:hover {
+  border-color: #0969da;
+  color: #0969da;
+}
+
+.clients-origin-chip.is-active {
+  border-color: rgba(9, 105, 218, 0.45);
+  background: #ddf4ff;
+  color: #0550ae;
+  font-weight: 600;
+}
+
+.clients-connect-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.clients-secrets-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.clients-secret-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.clients-secret-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: #f6f8fa;
+}
+
+.clients-secret-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.clients-secret-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.86rem;
+}
+
+.clients-secret-head code {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.clients-secret-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+}
+
+.clients-snippet-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .tg-tool-covered-tag {
   font-size: 0.72rem;
   color: #1a7f37;
