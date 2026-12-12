@@ -43,6 +43,7 @@ type Config struct {
 // StartInput describes a newly started MCP tool invocation.
 type StartInput struct {
 	CallKind      string
+	Description   string
 	ServerName    string
 	ToolName      string
 	CanonicalName string
@@ -116,6 +117,7 @@ func (q LogQuery) matchesSummary(s types.DashboardToolCallSummary) bool {
 		needle := strings.ToLower(q.Query)
 		if !strings.Contains(strings.ToLower(s.ToolName), needle) &&
 			!strings.Contains(strings.ToLower(s.CanonicalName), needle) &&
+			!strings.Contains(strings.ToLower(s.Description), needle) &&
 			!strings.Contains(strings.ToLower(s.ServerName), needle) &&
 			!strings.Contains(strings.ToLower(s.GroupName), needle) &&
 			!strings.Contains(strings.ToLower(s.ClientName), needle) &&
@@ -372,13 +374,14 @@ func (s *Service) Shutdown() {
 
 // CallHandle tracks an in-progress MCP tool call until Finish is called.
 type CallHandle struct {
-	svc           *Service
-	id            int64
-	startedAt     time.Time
-	meta          RequestMeta
-	callKind      string
-	serverName    string
-	toolName      string
+	svc            *Service
+	id             int64
+	startedAt      time.Time
+	meta           RequestMeta
+	callKind       string
+	description    string
+	serverName     string
+	toolName       string
 	canonicalName  string
 	transport      string
 	headersZstd    []byte
@@ -418,6 +421,10 @@ func (s *Service) RecordStart(ctx context.Context, in StartInput) *CallHandle {
 	if callKind == "" {
 		callKind = "tool"
 	}
+	description := strings.TrimSpace(in.Description)
+	if description == "" {
+		description = CallDescriptionFromContext(ctx)
+	}
 
 	reqRaw, reqBytes, reqTrunc := SanitizePayload(in.Request, s.maxPayloadBytes)
 	reqPreview := extractRequestPreview(reqRaw)
@@ -433,6 +440,7 @@ func (s *Service) RecordStart(ctx context.Context, in StartInput) *CallHandle {
 		startedAt:      now,
 		meta:           meta,
 		callKind:       callKind,
+		description:    description,
 		serverName:     in.ServerName,
 		toolName:       in.ToolName,
 		canonicalName:  in.CanonicalName,
@@ -454,6 +462,7 @@ func (s *Service) RecordStart(ctx context.Context, in StartInput) *CallHandle {
 		ServerName:     in.ServerName,
 		ToolName:       in.ToolName,
 		CanonicalName:  in.CanonicalName,
+		Description:    description,
 		Transport:      in.Transport,
 		ClientName:     meta.ClientName,
 		ClientVersion:  meta.ClientVersion,
@@ -536,6 +545,7 @@ func (h *CallHandle) Finish(in FinishInput) {
 		ServerName:      h.serverName,
 		ToolName:        h.toolName,
 		CanonicalName:   h.canonicalName,
+		Description:     h.description,
 		Transport:       transport,
 		ClientName:      h.meta.ClientName,
 		ClientVersion:   h.meta.ClientVersion,
@@ -704,7 +714,7 @@ func (s *Service) broadcast(ev types.DashboardLogStreamEvent) {
 
 var hotSummaryColumns = []string{
 	"id", "started_at", "duration_ms", "gateway_ms", "upstream_ms", "status",
-	"call_kind", "group_name", "server_name", "tool_name", "canonical_name", "transport",
+	"call_kind", "group_name", "server_name", "tool_name", "canonical_name", "description", "transport",
 	"client_name", "client_version", "client_ip", "remote_addr", "forwarded_for",
 	"user_agent", "endpoint", "session_id", "jsonrpc_id",
 	"error_code", "error_message", "request_preview", "response_preview", "request_bytes", "response_bytes", "truncated",
@@ -750,13 +760,13 @@ func (s *Service) buildHotQuery(q LogQuery) *gorm.DB {
 		like := containsLikePattern(q.Query)
 		if idVal, err := strconv.ParseInt(q.Query, 10, 64); err == nil && idVal > 0 {
 			tx = tx.Where(
-				`id = ? OR LOWER(tool_name) LIKE ? ESCAPE '\' OR LOWER(server_name) LIKE ? ESCAPE '\' OR LOWER(group_name) LIKE ? ESCAPE '\' OR LOWER(client_name) LIKE ? ESCAPE '\' OR LOWER(client_ip) LIKE ? ESCAPE '\' OR LOWER(user_agent) LIKE ? ESCAPE '\' OR LOWER(error_message) LIKE ? ESCAPE '\'`,
-				idVal, like, like, like, like, like, like, like,
+				`id = ? OR LOWER(tool_name) LIKE ? ESCAPE '\' OR LOWER(description) LIKE ? ESCAPE '\' OR LOWER(server_name) LIKE ? ESCAPE '\' OR LOWER(group_name) LIKE ? ESCAPE '\' OR LOWER(client_name) LIKE ? ESCAPE '\' OR LOWER(client_ip) LIKE ? ESCAPE '\' OR LOWER(user_agent) LIKE ? ESCAPE '\' OR LOWER(error_message) LIKE ? ESCAPE '\'`,
+				idVal, like, like, like, like, like, like, like, like,
 			)
 		} else {
 			tx = tx.Where(
-				`LOWER(tool_name) LIKE ? ESCAPE '\' OR LOWER(canonical_name) LIKE ? ESCAPE '\' OR LOWER(server_name) LIKE ? ESCAPE '\' OR LOWER(group_name) LIKE ? ESCAPE '\' OR LOWER(client_name) LIKE ? ESCAPE '\' OR LOWER(client_ip) LIKE ? ESCAPE '\' OR LOWER(user_agent) LIKE ? ESCAPE '\' OR LOWER(session_id) LIKE ? ESCAPE '\' OR LOWER(error_message) LIKE ? ESCAPE '\'`,
-				like, like, like, like, like, like, like, like, like,
+				`LOWER(tool_name) LIKE ? ESCAPE '\' OR LOWER(canonical_name) LIKE ? ESCAPE '\' OR LOWER(description) LIKE ? ESCAPE '\' OR LOWER(server_name) LIKE ? ESCAPE '\' OR LOWER(group_name) LIKE ? ESCAPE '\' OR LOWER(client_name) LIKE ? ESCAPE '\' OR LOWER(client_ip) LIKE ? ESCAPE '\' OR LOWER(user_agent) LIKE ? ESCAPE '\' OR LOWER(session_id) LIKE ? ESCAPE '\' OR LOWER(error_message) LIKE ? ESCAPE '\'`,
+				like, like, like, like, like, like, like, like, like, like,
 			)
 		}
 	}
@@ -1150,6 +1160,7 @@ func summaryFromModel(m *model.ToolCallLog) types.DashboardToolCallSummary {
 		ServerName:    m.ServerName,
 		ToolName:      m.ToolName,
 		CanonicalName: m.CanonicalName,
+		Description:   m.Description,
 		Transport:     m.Transport,
 		ClientName:    m.ClientName,
 		ClientVersion: m.ClientVersion,

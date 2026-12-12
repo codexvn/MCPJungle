@@ -1402,20 +1402,32 @@ export function LogsSection({
                           {formatClock(row.started_at)}
                         </td>
                         <td>
-                          <div className="logs-tool-cell">
-                            <button
-                              className="logs-target-link"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setFilterToken("tool", row.tool_name);
-                              }}
-                              title="Filter by this tool"
-                              type="button"
-                            >
-                              <code className="logs-tool-name">{row.tool_name}</code>
-                            </button>
-                            {row.call_kind === "discovery" || row.call_kind === "api" ? (
-                              <span className="logs-kind-pill">{row.call_kind}</span>
+                          <div className="logs-tool-col">
+                            <div className="logs-tool-cell">
+                              <button
+                                className="logs-target-link"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setFilterToken("tool", row.tool_name);
+                                }}
+                                title="Filter by this tool"
+                                type="button"
+                              >
+                                <code className="logs-tool-name">{row.tool_name}</code>
+                              </button>
+                              {row.call_kind === "discovery" || row.call_kind === "api" ? (
+                                <span className="logs-kind-pill">{row.call_kind}</span>
+                              ) : null}
+                            </div>
+                            {row.description?.trim() ? (
+                              <span
+                                className="logs-tool-desc"
+                                onMouseEnter={(e) => showCellPreview(e, `Intent #${row.id}`, row.description!.trim())}
+                                onMouseLeave={() => setHoverPreview(null)}
+                                title={row.description.trim()}
+                              >
+                                {row.description.trim()}
+                              </span>
                             ) : null}
                           </div>
                         </td>
@@ -1995,6 +2007,13 @@ export function LogsSection({
                         <div className="feedback-banner feedback-error">
                           <strong>{detail.error_code || "Error"}</strong>
                           <span>{detail.error_message}</span>
+                        </div>
+                      ) : null}
+
+                      {detail.description?.trim() ? (
+                        <div className="logs-desc-callout">
+                          <span className="logs-desc-callout-label">Call Intent</span>
+                          <p className="logs-desc-callout-text">{detail.description.trim()}</p>
                         </div>
                       ) : null}
 

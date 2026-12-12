@@ -83,6 +83,7 @@ export function ClientsSection({
   const [savedOrigins, setSavedOrigins] = useState<string[]>(() => loadSavedOrigins());
   const [connectTarget, setConnectTarget] = useState<string>("global");
   const [connectMode, setConnectMode] = useState<"discovery" | "eager">("discovery");
+  const [connectExplain, setConnectExplain] = useState<"off" | "write" | "all">("off");
 
   const [issuedBearer, setIssuedBearer] = useState<DashboardMcpClientWithToken | null>(null);
   const [issuedOAuth, setIssuedOAuth] = useState<DashboardMcpClientOAuthResponse | null>(null);
@@ -535,7 +536,12 @@ export function ClientsSection({
   }
 
   const activeMcpUrl = useMemo(() => {
-    const suffix = connectMode === "discovery" ? "?mode=discovery" : "";
+    const suffix =
+      connectMode === "discovery"
+        ? connectExplain === "off"
+          ? "?mode=discovery"
+          : `?mode=discovery&explain=${connectExplain}`
+        : "";
     if (connectTarget.startsWith(GROUP_ALLOW_PREFIX)) {
       const gName = connectTarget.slice(GROUP_ALLOW_PREFIX.length).trim();
       if (gName) {
@@ -543,7 +549,7 @@ export function ClientsSection({
       }
     }
     return `${effectiveConnectOrigin}/mcp${suffix}`;
-  }, [effectiveConnectOrigin, connectTarget, connectMode]);
+  }, [effectiveConnectOrigin, connectTarget, connectMode, connectExplain]);
 
   const activeOAuthMetadataUrl = `${effectiveConnectOrigin}/.well-known/oauth-authorization-server`;
 
@@ -914,6 +920,7 @@ export function ClientsSection({
                   bearerConfigJSON={bearerConfigJSON}
                   busyKey={busyKey}
                   client={managedClient}
+                  connectExplain={connectExplain}
                   connectMode={connectMode}
                   connectOriginInput={connectOriginInput}
                   connectTarget={connectTarget}
@@ -924,6 +931,7 @@ export function ClientsSection({
                   oauthError={oauthError}
                   oauthRedirectText={oauthRedirectText}
                   onAddOAuthSecret={() => void handleAddOAuthSecret()}
+                  onConnectExplainChange={setConnectExplain}
                   onConnectModeChange={setConnectMode}
                   onConnectOriginInputChange={setConnectOriginInput}
                   onConnectTargetChange={setConnectTarget}

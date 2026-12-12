@@ -292,6 +292,7 @@ func (s *Server) toolGroupMCPServerCallHandler() gin.HandlerFunc {
 		var groupMcpServer *server.MCPServer
 
 		if isDiscoveryModeRequest(c) {
+			applyDiscoveryExplainContext(c)
 			var err error
 			groupMcpServer, err = s.toolGroupService.NewDiscoveryMCPServer(c.Request.Context(), groupName)
 			if err != nil {

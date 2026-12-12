@@ -258,6 +258,7 @@ export interface DashboardToolCallSummary {
   server_name: string;
   tool_name: string;
   canonical_name?: string;
+  description?: string;
   transport?: string;
   client_name: string;
   client_version?: string;

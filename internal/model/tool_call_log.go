@@ -28,6 +28,7 @@ type ToolCallLog struct {
 	ServerName    string `gorm:"type:varchar(128);index:idx_tool_call_logs_server" json:"server_name"`
 	ToolName      string `gorm:"type:varchar(256);index:idx_tool_call_logs_tool" json:"tool_name"`
 	CanonicalName string `gorm:"type:varchar(384)" json:"canonical_name"`
+	Description   string `gorm:"type:text" json:"description"`
 	Transport     string `gorm:"type:varchar(32)" json:"transport"`
 
 	ClientName    string `gorm:"type:varchar(256);index:idx_tool_call_logs_client" json:"client_name"`

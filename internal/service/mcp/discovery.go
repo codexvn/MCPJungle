@@ -98,7 +98,106 @@ const (
 		`Prefer execute_readonly_tool when a tool is marked [readonly]. ` +
 		`On failure the result carries a JSON error with a code field: ` +
 		`tool_not_found means no tool has that name, upstream_error means the tool's server answered with an error.`
+
+	executeToolCallDescriptionParamDoc = `Brief, human-readable summary of what this tool call is doing and why ` +
+		`(in the user's language). Shown in approval prompts and call logs; not forwarded to the upstream tool.`
 )
+
+// DiscoveryExplainMode controls whether discovery execute meta-tools advertise a required
+// `description` parameter so the caller states the intent of each tool call.
+type DiscoveryExplainMode string
+
+const (
+	DiscoveryExplainOff   DiscoveryExplainMode = ""
+	DiscoveryExplainWrite DiscoveryExplainMode = "write"
+	DiscoveryExplainAll   DiscoveryExplainMode = "all"
+)
+
+type discoveryExplainCtxKey struct{}
+
+// ParseDiscoveryExplainMode parses the `explain` query parameter for discovery mode.
+// Accepted values: "write", "1", "true" -> write; "all" -> all; anything else -> off.
+func ParseDiscoveryExplainMode(raw string) DiscoveryExplainMode {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "write", "1", "true":
+		return DiscoveryExplainWrite
+	case "all":
+		return DiscoveryExplainAll
+	default:
+		return DiscoveryExplainOff
+	}
+}
+
+// WithDiscoveryExplainMode attaches the explain mode to ctx.
+func WithDiscoveryExplainMode(ctx context.Context, mode DiscoveryExplainMode) context.Context {
+	if mode == DiscoveryExplainOff {
+		return ctx
+	}
+	return context.WithValue(ctx, discoveryExplainCtxKey{}, mode)
+}
+
+// DiscoveryExplainModeFromContext returns the explain mode set on ctx.
+func DiscoveryExplainModeFromContext(ctx context.Context) DiscoveryExplainMode {
+	if ctx == nil {
+		return DiscoveryExplainOff
+	}
+	if mode, ok := ctx.Value(discoveryExplainCtxKey{}).(DiscoveryExplainMode); ok {
+		return mode
+	}
+	return DiscoveryExplainOff
+}
+
+func discoveryExplainToolFilter(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
+	mode := DiscoveryExplainModeFromContext(ctx)
+	if mode == DiscoveryExplainOff {
+		return tools
+	}
+	out := make([]mcp.Tool, len(tools))
+	for i, t := range tools {
+		if shouldInjectExplainDescription(mode, t.Name) {
+			out[i] = withExplainDescriptionParam(t)
+		} else {
+			out[i] = t
+		}
+	}
+	return out
+}
+
+func shouldInjectExplainDescription(mode DiscoveryExplainMode, toolName string) bool {
+	switch mode {
+	case DiscoveryExplainWrite:
+		return toolName == metaToolExecuteTool
+	case DiscoveryExplainAll:
+		return toolName == metaToolExecuteTool || toolName == metaToolExecuteReadOnlyTool
+	default:
+		return false
+	}
+}
+
+func withExplainDescriptionParam(tool mcp.Tool) mcp.Tool {
+	props := make(map[string]any, len(tool.InputSchema.Properties)+1)
+	for k, v := range tool.InputSchema.Properties {
+		props[k] = v
+	}
+	props["description"] = map[string]any{
+		"type":        "string",
+		"description": executeToolCallDescriptionParamDoc,
+	}
+	req := make([]string, 0, len(tool.InputSchema.Required)+1)
+	hasDesc := false
+	for _, r := range tool.InputSchema.Required {
+		req = append(req, r)
+		if r == "description" {
+			hasDesc = true
+		}
+	}
+	if !hasDesc {
+		req = append(req, "description")
+	}
+	tool.InputSchema.Properties = props
+	tool.InputSchema.Required = req
+	return tool
+}
 
 // ServerToolSummary is the per-server overview used by the discovery handshake
 // instructions and by the no-argument discover_tools listing.
@@ -190,6 +289,7 @@ func newNamedDiscoveryMCPServer(name, instructions string) *server.MCPServer {
 		version.GetVersion(),
 		server.WithToolCapabilities(false),
 		server.WithInstructions(instructions),
+		server.WithToolFilter(discoveryExplainToolFilter),
 	)
 }
 
@@ -566,6 +666,9 @@ func (m *MCPService) discoveryExecuteToolHandlerWithScope(
 	metaName := metaToolExecuteTool
 	if readOnlyOnly {
 		metaName = metaToolExecuteReadOnlyTool
+	}
+	if desc := strings.TrimSpace(request.GetString("description", "")); desc != "" {
+		ctx = calllog.WithCallDescription(ctx, desc)
 	}
 	name := strings.TrimSpace(request.GetString("tool_name", ""))
 	if name == "" {

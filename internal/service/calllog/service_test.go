@@ -277,3 +277,41 @@ func TestParseSearchTokensAndQuotedFilters(t *testing.T) {
 	assert.Equal(t, "Google", resp.Items[0].UserAgent)
 	assert.True(t, qHot.matchesSummary(resp.Items[0]))
 }
+
+func TestCallDescriptionPersistenceSearchAndArchive(t *testing.T) {
+	svc := setupTestCallLogService(t)
+
+	ctx := WithCallDescription(
+		WithRequestMeta(context.Background(), &RequestMeta{ClientName: "gemini-web"}),
+		"重启远程 Caddy 服务以加载新的反代规则",
+	)
+	h := svc.RecordStart(ctx, StartInput{
+		CallKind:      "discovery",
+		ServerName:    "ssh-mcp-server",
+		ToolName:      "execute-command",
+		CanonicalName: "ssh-mcp-server__execute-command",
+		Request:       map[string]any{"arguments": map[string]any{"cmd": "caddy reload"}},
+	})
+	h.Finish(FinishInput{Status: model.ToolCallStatusSuccess})
+
+	// Search by description keyword in hot logs.
+	resp, err := svc.QueryHotLogs(LogQuery{Query: "反代规则", Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), resp.Total)
+	assert.Equal(t, "重启远程 Caddy 服务以加载新的反代规则", resp.Items[0].Description)
+
+	// Archive and verify Parquet summary & detail preserve Description.
+	af, err := svc.RollArchive(10)
+	require.NoError(t, err)
+	require.NotNil(t, af)
+
+	archRows, err := svc.QueryArchiveRows(af.FileName, LogQuery{Query: "Caddy", Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), archRows.Total)
+	assert.Equal(t, "重启远程 Caddy 服务以加载新的反代规则", archRows.Items[0].Description)
+
+	detail, err := svc.GetLogDetail(resp.Items[0].ID)
+	require.NoError(t, err)
+	assert.Equal(t, "archive", detail.Source)
+	assert.Equal(t, "重启远程 Caddy 服务以加载新的反代规则", detail.Description)
+}

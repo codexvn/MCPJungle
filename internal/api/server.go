@@ -160,6 +160,7 @@ func (s *Server) bindDiscoveryHandlers(ds *server.MCPServer) {
 	discoverySseServer := server.NewSSEServer(
 		ds,
 		server.WithMessageEndpoint("/discovery/message"),
+		server.WithAppendQueryToMessageEndpoint(),
 	)
 	s.discoverySseHandler = discoverySseServer.SSEHandler()
 	s.discoverySseMessageHandler = discoverySseServer.MessageHandler()

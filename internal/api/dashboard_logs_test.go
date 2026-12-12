@@ -228,3 +228,75 @@ func TestDashboardLogsRequireAuthInEnterpriseMode(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, w.Code, path)
 	}
 }
+
+func TestDiscoveryExplainQueryParam(t *testing.T) {
+	srv, _ := setupDashboardLogTestServer(t, model.ModeDev)
+
+	listTools := func(query string) map[string]struct {
+		Properties map[string]any `json:"properties"`
+		Required   []string       `json:"required"`
+	} {
+		initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}`
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/mcp?"+query, strings.NewReader(initBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		srv.Router().ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		sessionID := w.Header().Get("Mcp-Session-Id")
+
+		listBody := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+		w = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/mcp?"+query, strings.NewReader(listBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if sessionID != "" {
+			req.Header.Set("Mcp-Session-Id", sessionID)
+		}
+		srv.Router().ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+
+		raw := strings.TrimSpace(w.Body.String())
+		for _, line := range strings.Split(raw, "\n") {
+			if strings.HasPrefix(line, "data:") {
+				raw = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				break
+			}
+		}
+		var env struct {
+			Result struct {
+				Tools []struct {
+					Name        string `json:"name"`
+					InputSchema struct {
+						Properties map[string]any `json:"properties"`
+						Required   []string       `json:"required"`
+					} `json:"inputSchema"`
+				} `json:"tools"`
+			} `json:"result"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &env))
+		out := make(map[string]struct {
+			Properties map[string]any `json:"properties"`
+			Required   []string       `json:"required"`
+		}, len(env.Result.Tools))
+		for _, tool := range env.Result.Tools {
+			out[tool.Name] = tool.InputSchema
+		}
+		return out
+	}
+
+	off := listTools("mode=discovery")
+	assert.NotContains(t, off["execute_tool"].Properties, "description")
+	assert.NotContains(t, off["execute_readonly_tool"].Properties, "description")
+
+	write := listTools("mode=discovery&explain=write")
+	assert.Contains(t, write["execute_tool"].Properties, "description")
+	assert.Contains(t, write["execute_tool"].Required, "description")
+	assert.NotContains(t, write["execute_readonly_tool"].Properties, "description")
+
+	all := listTools("mode=discovery&explain=all")
+	assert.Contains(t, all["execute_tool"].Properties, "description")
+	assert.Contains(t, all["execute_tool"].Required, "description")
+	assert.Contains(t, all["execute_readonly_tool"].Properties, "description")
+	assert.Contains(t, all["execute_readonly_tool"].Required, "description")
+}
