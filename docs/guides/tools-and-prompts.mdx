@@ -81,7 +81,7 @@ In development mode and on scoped tool group endpoints, both the `initialize` ha
 
 ```text
 Servers:
-- **context7** (12 tools) — Up-to-date library documentation
+- **context7** (12 tools) 鈥?Up-to-date library documentation
 - **filesystem** (8 tools)
 ```
 
@@ -95,6 +95,22 @@ A typical sequence looks like this:
 The global `discover_tools` catalog refreshes automatically as servers or tools are registered, removed, enabled, or disabled. In Enterprise mode, the shared global overview omits server names to prevent cross-client disclosure; clients still see their authorized servers via `discover_tools()`.
 
 Discovery mode works on global transports (`/mcp?mode=discovery` for Streamable HTTP, `/sse?mode=discovery` for legacy SSE with messages posted to `/discovery/message`) as well as tool group Streamable HTTP endpoints (`/v0/groups/<group>/mcp?mode=discovery`), where discovery and execution remain scoped to the group's effective tools.
+
+## Sync a server's tools after its upstream changes
+
+Mcpjungle reads a server's tool list when the server is registered. If the server later adds, changes, or removes tools, that list is out of date until you sync it:
+
+```bash
+mcpjungle sync deepwiki
+```
+
+The command reads the current tool list from the server and updates the registry. Tools the server added are registered, tools it changed are refreshed, and tools it removed are deregistered. The enabled or disabled state of your existing tools is kept.
+
+The Dashboard offers the same action: open **Servers** and select **Sync tools** on the server's row.
+
+<Note>
+  Syncing covers tools only. If the server changed its prompts or resources, register it again with `mcpjungle register --force`. Registering a server again resets the enabled state of its tools, so syncing is the better choice whenever only tools changed.
+</Note>
 
 ## Prompts
 
@@ -180,6 +196,7 @@ mcpjungle enable prompt context7
 ## Operational notes
 
 - Disabling a server or tool does not remove its registration.
+- A server's tool list is read when the server is registered. Run `mcpjungle sync <server>` after the server's tools change.
 - Deregister a server if you want to remove it permanently.
 
 ## Related pages
