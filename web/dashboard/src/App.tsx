@@ -22,6 +22,7 @@ import type {
   DashboardToolSyncResponse,
   DashboardTool,
   DashboardToolsResponse,
+  DashboardUpdateToolGroupInput,
 } from "@/lib/types";
 import { ClientsSection } from "@/components/ClientsSection";
 import { CopyButton } from "@/components/CopyButton";
@@ -90,9 +91,12 @@ interface RegisterOAuthState {
 }
 
 interface ToolGroupFormState {
+  mode: "create" | "edit";
   name: string;
   description: string;
+  selectedServers: string[];
   selectedTools: string[];
+  excludedTools: string[];
 }
 
 interface SchemaFieldSummary {
@@ -484,9 +488,12 @@ function buildRegisterPayload(form: RegisterServerFormState): DashboardRegisterS
 
 function createInitialToolGroupForm(): ToolGroupFormState {
   return {
+    mode: "create",
     name: "",
     description: "",
+    selectedServers: [],
     selectedTools: [],
+    excludedTools: [],
   };
 }
 
@@ -519,6 +526,8 @@ export default function App() {
   const [toolGroupOpen, setToolGroupOpen] = useState(false);
   const [toolGroupForm, setToolGroupForm] = useState<ToolGroupFormState>(createInitialToolGroupForm());
   const [toolGroupError, setToolGroupError] = useState("");
+  const [toolGroupExcludeFilter, setToolGroupExcludeFilter] = useState("");
+  const [toolGroupExcludeOpen, setToolGroupExcludeOpen] = useState(false);
   const [busyKeys, setBusyKeys] = useState<Record<string, boolean>>({});
 
   const loadDashboardData = useCallback(async (silent = false) => {
@@ -664,6 +673,19 @@ export default function App() {
     return Array.from(servers).sort();
   }, [data.tools?.tools]);
 
+  const allToolGroupServerChoices = useMemo(() => {
+    const byName = new Map<string, { name: string; enabled: boolean; toolCount: number }>();
+    for (const srv of data.servers?.servers ?? []) {
+      byName.set(srv.name, { name: srv.name, enabled: srv.enabled, toolCount: srv.tool_count });
+    }
+    for (const srvName of toolGroupForm.selectedServers) {
+      if (!byName.has(srvName)) {
+        byName.set(srvName, { name: srvName, enabled: true, toolCount: 0 });
+      }
+    }
+    return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [data.servers?.servers, toolGroupForm.selectedServers]);
+
   const availableToolGroupTools = useMemo(() => {
     let tools = data.tools?.tools ?? [];
     if (toolGroupToolServerFilter !== "all") {
@@ -681,6 +703,57 @@ export default function App() {
         toolDescription(tool).toLowerCase().includes(term),
     );
   }, [data.tools?.tools, toolGroupToolFilter, toolGroupToolServerFilter]);
+
+  const toolGroupCandidateExcludeTools = useMemo(() => {
+    const serverSet = new Set(toolGroupForm.selectedServers);
+    const toolSet = new Set(toolGroupForm.selectedTools);
+    const excludedSet = new Set(toolGroupForm.excludedTools);
+    const candidates = (data.tools?.tools ?? []).filter(
+      (tool) =>
+        serverSet.has(tool.server) ||
+        toolSet.has(tool.canonical_name) ||
+        excludedSet.has(tool.canonical_name),
+    );
+    const term = toolGroupExcludeFilter.trim().toLowerCase();
+    if (!term) {
+      return candidates;
+    }
+    return candidates.filter(
+      (tool) =>
+        tool.name.toLowerCase().includes(term) ||
+        tool.canonical_name.toLowerCase().includes(term) ||
+        tool.server.toLowerCase().includes(term),
+    );
+  }, [
+    data.tools?.tools,
+    toolGroupForm.selectedServers,
+    toolGroupForm.selectedTools,
+    toolGroupForm.excludedTools,
+    toolGroupExcludeFilter,
+  ]);
+
+  const toolGroupEffectivePreviewCount = useMemo(() => {
+    const serverSet = new Set(toolGroupForm.selectedServers);
+    const explicitSet = new Set(toolGroupForm.selectedTools);
+    const excludedSet = new Set(toolGroupForm.excludedTools);
+    const effective = new Set<string>();
+    for (const tool of data.tools?.tools ?? []) {
+      if (!tool.enabled || !tool.server_enabled) {
+        continue;
+      }
+      if (serverSet.has(tool.server) || explicitSet.has(tool.canonical_name)) {
+        if (!excludedSet.has(tool.canonical_name)) {
+          effective.add(tool.canonical_name);
+        }
+      }
+    }
+    return effective.size;
+  }, [
+    data.tools?.tools,
+    toolGroupForm.selectedServers,
+    toolGroupForm.selectedTools,
+    toolGroupForm.excludedTools,
+  ]);
 
   const filteredPrompts = useMemo(() => {
     const prompts = data.prompts?.prompts ?? [];
@@ -791,6 +864,26 @@ export default function App() {
     setToolGroupError("");
     setToolGroupToolFilter("");
     setToolGroupToolServerFilter("all");
+    setToolGroupExcludeFilter("");
+    setToolGroupExcludeOpen(false);
+    setToolGroupOpen(true);
+  }
+
+  function openEditToolGroupModal(group: DashboardToolGroup) {
+    const excluded = group.excluded_tools ?? [];
+    setToolGroupForm({
+      mode: "edit",
+      name: group.name,
+      description: group.description ?? "",
+      selectedServers: [...(group.included_servers ?? [])],
+      selectedTools: [...(group.included_tools ?? [])],
+      excludedTools: [...excluded],
+    });
+    setToolGroupError("");
+    setToolGroupToolFilter("");
+    setToolGroupToolServerFilter("all");
+    setToolGroupExcludeFilter("");
+    setToolGroupExcludeOpen(excluded.length > 0);
     setToolGroupOpen(true);
   }
 
@@ -798,6 +891,17 @@ export default function App() {
     setToolGroupOpen(false);
     setToolGroupForm(createInitialToolGroupForm());
     setToolGroupError("");
+    setToolGroupExcludeFilter("");
+    setToolGroupExcludeOpen(false);
+  }
+
+  function toggleToolGroupServer(serverName: string) {
+    setToolGroupForm((current) => ({
+      ...current,
+      selectedServers: current.selectedServers.includes(serverName)
+        ? current.selectedServers.filter((name) => name !== serverName)
+        : [...current.selectedServers, serverName],
+    }));
   }
 
   function toggleToolGroupSelection(canonicalName: string) {
@@ -813,6 +917,15 @@ export default function App() {
     setToolGroupForm((current) => ({
       ...current,
       selectedTools: current.selectedTools.filter((name) => name !== canonicalName),
+    }));
+  }
+
+  function toggleToolGroupExclusion(canonicalName: string) {
+    setToolGroupForm((current) => ({
+      ...current,
+      excludedTools: current.excludedTools.includes(canonicalName)
+        ? current.excludedTools.filter((name) => name !== canonicalName)
+        : [...current.excludedTools, canonicalName],
     }));
   }
 
@@ -1021,27 +1134,44 @@ export default function App() {
       setToolGroupError("Group name is required.");
       return;
     }
-    if (toolGroupForm.selectedTools.length === 0) {
-      setToolGroupError("Select at least one tool.");
+    if (toolGroupForm.selectedServers.length === 0 && toolGroupForm.selectedTools.length === 0) {
+      setToolGroupError("Select at least one MCP server or individual tool.");
       return;
     }
-    if ((data.toolGroups?.tool_groups ?? []).some((group) => group.name === name)) {
+    if (
+      toolGroupForm.mode === "create" &&
+      (data.toolGroups?.tool_groups ?? []).some((group) => group.name === name)
+    ) {
       setToolGroupError("A tool group with that name already exists.");
       return;
     }
 
     setToolGroupError("");
     setFeedback(null);
-    setBusy("tool-group-create", true);
+    setBusy("tool-group-save", true);
     try {
-      const payload: DashboardCreateToolGroupInput = {
-        name,
-        description: toolGroupForm.description.trim(),
-        tools: toolGroupForm.selectedTools,
-      };
-      await api.createToolGroup(payload);
-      await loadDashboardData(true);
-      setFeedback({ tone: "success", message: `Tool group ${name} created.` });
+      if (toolGroupForm.mode === "create") {
+        const payload: DashboardCreateToolGroupInput = {
+          name,
+          description: toolGroupForm.description.trim(),
+          included_servers: toolGroupForm.selectedServers,
+          included_tools: toolGroupForm.selectedTools,
+          excluded_tools: toolGroupForm.excludedTools,
+        };
+        await api.createToolGroup(payload);
+        await loadDashboardData(true);
+        setFeedback({ tone: "success", message: `Tool group ${name} created.` });
+      } else {
+        const payload: DashboardUpdateToolGroupInput = {
+          description: toolGroupForm.description.trim(),
+          included_servers: toolGroupForm.selectedServers,
+          included_tools: toolGroupForm.selectedTools,
+          excluded_tools: toolGroupForm.excludedTools,
+        };
+        await api.updateToolGroup(name, payload);
+        await loadDashboardData(true);
+        setFeedback({ tone: "success", message: `Tool group ${name} updated.` });
+      }
       closeToolGroupModal();
       setSection("tool_groups");
     } catch (error) {
@@ -1049,7 +1179,7 @@ export default function App() {
       setToolGroupError(message);
       setFeedback({ tone: "error", message });
     } finally {
-      setBusy("tool-group-create", false);
+      setBusy("tool-group-save", false);
     }
   }
 
@@ -1671,6 +1801,11 @@ export default function App() {
                       <tbody>
                         {data.toolGroups.tool_groups.map((group) => {
                           const expanded = expandedToolGroup === group.name;
+                          const boundServers = group.included_servers ?? [];
+                          const explicitTools = group.included_tools ?? [];
+                          const excludedTools = group.excluded_tools ?? [];
+                          const discoveryUrl =
+                            group.discovery_endpoint || `${group.streamable_http_endpoint}?mode=discovery`;
                           return (
                             <Fragment key={group.name}>
                               <tr
@@ -1683,6 +1818,29 @@ export default function App() {
                                 </td>
                                 <td>
                                   <div className="table-primary">{group.name}</div>
+                                  <div className="tg-scope-chips">
+                                    {boundServers.map((srv) => (
+                                      <code
+                                        className="tg-server-chip"
+                                        key={srv}
+                                        title={`Dynamic server binding: all enabled tools from ${srv}`}
+                                      >
+                                        {srv}
+                                      </code>
+                                    ))}
+                                    {explicitTools.length > 0 ? (
+                                      <span className="tg-meta-chip">
+                                        {boundServers.length > 0
+                                          ? `+${explicitTools.length} explicit`
+                                          : `${explicitTools.length} static tools`}
+                                      </span>
+                                    ) : null}
+                                    {excludedTools.length > 0 ? (
+                                      <span className="tg-exclude-chip">
+                                        {`-${excludedTools.length} excluded`}
+                                      </span>
+                                    ) : null}
+                                  </div>
                                 </td>
                                 <td>
                                   <strong>{group.tool_count}</strong>
@@ -1694,6 +1852,14 @@ export default function App() {
                                 </td>
                                 <td>
                                   <div className="row-actions" onClick={(event) => event.stopPropagation()}>
+                                    <button
+                                      className="secondary-action"
+                                      disabled={isBusy(`tool-group-delete:${group.name}`)}
+                                      onClick={() => openEditToolGroupModal(group)}
+                                      type="button"
+                                    >
+                                      Edit
+                                    </button>
                                     <button
                                       aria-label="Delete tool group"
                                       className="danger-action icon-button danger-icon-button"
@@ -1714,19 +1880,78 @@ export default function App() {
                                       <div className="tool-detail-header">
                                         <p className="panel-label">Tool group details</p>
                                       </div>
-                                      {group.description ? (
-                                        <dl className="tool-detail-meta">
+                                      <dl className="tool-detail-meta">
+                                        {group.description ? (
                                           <div className="tool-detail-description">
                                             <dt>Description</dt>
                                             <dd>{group.description}</dd>
                                           </div>
-                                        </dl>
-                                      ) : null}
+                                        ) : null}
+                                        <div>
+                                          <dt>Included servers (dynamic)</dt>
+                                          <dd>
+                                            {boundServers.length > 0 ? (
+                                              <div className="tg-scope-chips">
+                                                {boundServers.map((srv) => (
+                                                  <code className="tg-server-chip" key={srv}>
+                                                    {srv}
+                                                  </code>
+                                                ))}
+                                              </div>
+                                            ) : (
+                                              <span className="table-secondary">None</span>
+                                            )}
+                                          </dd>
+                                        </div>
+                                        <div>
+                                          <dt>Additional tools</dt>
+                                          <dd>
+                                            {explicitTools.length > 0 ? (
+                                              <div className="tg-scope-chips">
+                                                {explicitTools.map((tName) => (
+                                                  <code className="tg-meta-chip" key={tName}>
+                                                    {tName}
+                                                  </code>
+                                                ))}
+                                              </div>
+                                            ) : (
+                                              <span className="table-secondary">None</span>
+                                            )}
+                                          </dd>
+                                        </div>
+                                        {excludedTools.length > 0 ? (
+                                          <div>
+                                            <dt>Excluded tools</dt>
+                                            <dd>
+                                              <div className="tg-scope-chips">
+                                                {excludedTools.map((tName) => (
+                                                  <code className="tg-exclude-chip" key={tName}>
+                                                    {tName}
+                                                  </code>
+                                                ))}
+                                              </div>
+                                            </dd>
+                                          </div>
+                                        ) : null}
+                                      </dl>
                                       <div className="tool-schema-section">
                                         <div className="tool-schema-header">
                                           <h4>MCP endpoints</h4>
                                         </div>
                                         <div className="tool-group-endpoints">
+                                          <div className="tool-group-endpoint-row">
+                                            <span className="tool-group-endpoint-label">Discovery HTTP</span>
+                                            <div className="tool-group-endpoint-value">
+                                              <code className="detail-target-code" title={discoveryUrl}>
+                                                {discoveryUrl}
+                                              </code>
+                                              <CopyButton
+                                                ariaLabel="Copy Discovery HTTP endpoint"
+                                                title="Copy Discovery HTTP endpoint"
+                                                value={discoveryUrl}
+                                              />
+                                            </div>
+                                          </div>
                                           <div className="tool-group-endpoint-row">
                                             <span className="tool-group-endpoint-label">Streamable HTTP</span>
                                             <div className="tool-group-endpoint-value">
@@ -1770,7 +1995,7 @@ export default function App() {
 
                                       <div className="tool-schema-section">
                                         <div className="tool-schema-header">
-                                          <h4>Included tools</h4>
+                                          <h4>{`Effective tools (${group.tool_count})`}</h4>
                                         </div>
                                         {group.tools.length > 0 ? (
                                           <div className="schema-field-list">
@@ -2128,7 +2353,11 @@ export default function App() {
               <div className="modal-header">
                 <div>
                   <p className="panel-label">Tool Groups</p>
-                  <h2>Add Tool Group</h2>
+                  <h2>
+                    {toolGroupForm.mode === "edit"
+                      ? `Edit Tool Group: ${toolGroupForm.name}`
+                      : "Add Tool Group"}
+                  </h2>
                 </div>
                 <button className="secondary-action" onClick={closeToolGroupModal} type="button">
                   Close
@@ -2140,6 +2369,7 @@ export default function App() {
                   <span>Group name</span>
                   <input
                     className="table-filter form-input"
+                    disabled={toolGroupForm.mode === "edit"}
                     onChange={(event) => setToolGroupForm((current) => ({ ...current, name: event.target.value }))}
                     placeholder="coding"
                     value={toolGroupForm.name}
@@ -2158,10 +2388,49 @@ export default function App() {
                   />
                 </label>
 
+                <div className="tg-server-picker">
+                  <div className="tg-server-picker-head">
+                    <strong>Included MCP Servers (dynamic)</strong>
+                    <span className="table-secondary">
+                      All enabled tools from selected servers stay in sync automatically
+                    </span>
+                  </div>
+                  {allToolGroupServerChoices.length > 0 ? (
+                    <div className="clients-server-grid">
+                      {allToolGroupServerChoices.map((srv) => {
+                        const checked = toolGroupForm.selectedServers.includes(srv.name);
+                        return (
+                          <label
+                            className={`clients-checkbox-row clients-server-option ${checked ? "is-checked" : ""}`}
+                            key={srv.name}
+                            title={
+                              srv.enabled
+                                ? `${srv.toolCount} tools on ${srv.name}`
+                                : `${srv.name} is currently disabled`
+                            }
+                          >
+                            <input
+                              checked={checked}
+                              onChange={() => toggleToolGroupServer(srv.name)}
+                              type="checkbox"
+                            />
+                            <code>{srv.name}</code>
+                            <span className="table-secondary">
+                              {srv.enabled ? `(${srv.toolCount})` : "(disabled)"}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="empty-inline">Register MCP servers first to bind whole servers dynamically.</p>
+                  )}
+                </div>
+
                 <div className="tool-group-builder">
                   <div className="tool-group-selector panel">
                     <div className="tool-group-selector-header">
-                      <strong>Available tools</strong>
+                      <strong>Additional individual tools (optional)</strong>
                     </div>
                     {(data.tools?.tools.length ?? 0) > 0 ? (
                       <>
@@ -2188,6 +2457,7 @@ export default function App() {
                         <div className="tool-pick-list">
                           {availableToolGroupTools.map((tool) => {
                             const selected = toolGroupForm.selectedTools.includes(tool.canonical_name);
+                            const viaServer = toolGroupForm.selectedServers.includes(tool.server);
                             return (
                               <button
                                 className={`tool-pick-item ${selected ? "is-selected" : ""}`}
@@ -2199,7 +2469,9 @@ export default function App() {
                                 <code className="identifier-code" title={tool.canonical_name}>
                                   {tool.canonical_name}
                                 </code>
-                                <div className="table-secondary">{tool.server}</div>
+                                <div className="table-secondary">
+                                  {viaServer ? `${tool.server} · included via server` : tool.server}
+                                </div>
                               </button>
                             );
                           })}
@@ -2212,7 +2484,7 @@ export default function App() {
 
                   <div className="tool-group-selector panel">
                     <div className="tool-group-selector-header">
-                      <strong>Selected tools</strong>
+                      <strong>Selected individual tools</strong>
                     </div>
                     {toolGroupForm.selectedTools.length > 0 ? (
                       <div className="selected-tool-list">
@@ -2229,25 +2501,101 @@ export default function App() {
                         ))}
                       </div>
                     ) : (
-                      <p className="empty-inline">Select at least one tool.</p>
+                      <p className="empty-inline">
+                        {toolGroupForm.selectedServers.length > 0
+                          ? "Optional — bound servers already supply their enabled tools."
+                          : "Select at least one MCP server above or individual tool here."}
+                      </p>
                     )}
                   </div>
                 </div>
+
+                <details
+                  className="tg-exclude-disclosure"
+                  onToggle={(event) => setToolGroupExcludeOpen(event.currentTarget.open)}
+                  open={toolGroupExcludeOpen}
+                >
+                  <summary>
+                    {toolGroupForm.excludedTools.length > 0
+                      ? `Excluded tools (optional · ${toolGroupForm.excludedTools.length} selected)`
+                      : "Excluded tools (optional)"}
+                  </summary>
+                  <div className="tg-exclude-body">
+                    <span className="table-secondary">
+                      Hide specific tools only for this group without disabling them globally.
+                    </span>
+                    {toolGroupForm.excludedTools.length > 0 ? (
+                      <div className="selected-tool-list">
+                        {toolGroupForm.excludedTools.map((toolName) => (
+                          <button
+                            className="selected-tool-chip"
+                            key={toolName}
+                            onClick={() => toggleToolGroupExclusion(toolName)}
+                            type="button"
+                          >
+                            <code>{toolName}</code>
+                            <span>Remove</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    <input
+                      className="table-filter compact-filter"
+                      onChange={(event) => setToolGroupExcludeFilter(event.target.value)}
+                      placeholder="Filter candidate tools to exclude..."
+                      value={toolGroupExcludeFilter}
+                    />
+                    {toolGroupCandidateExcludeTools.length > 0 ? (
+                      <div className="tool-pick-list">
+                        {toolGroupCandidateExcludeTools.map((tool) => {
+                          const excluded = toolGroupForm.excludedTools.includes(tool.canonical_name);
+                          return (
+                            <button
+                              className={`tool-pick-item ${excluded ? "is-selected" : ""}`}
+                              key={tool.canonical_name}
+                              onClick={() => toggleToolGroupExclusion(tool.canonical_name)}
+                              type="button"
+                            >
+                              <div className="table-primary">{tool.name}</div>
+                              <code className="identifier-code" title={tool.canonical_name}>
+                                {tool.canonical_name}
+                              </code>
+                              <div className="table-secondary">
+                                {excluded ? `${tool.server} · excluded` : tool.server}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="empty-inline">
+                        Select servers or tools above first to choose group-specific exclusions.
+                      </p>
+                    )}
+                  </div>
+                </details>
 
                 {toolGroupError ? <p className="form-error">{toolGroupError}</p> : null}
               </div>
 
               <div className="modal-footer">
+                <span className="table-secondary" style={{ marginRight: "auto" }}>
+                  {`Effective enabled tools: ${toolGroupEffectivePreviewCount}`}
+                </span>
                 <button className="secondary-action" onClick={closeToolGroupModal} type="button">
                   Cancel
                 </button>
                 <button
                   className="primary-action"
-                  disabled={isBusy("tool-group-create")}
+                  disabled={isBusy("tool-group-save")}
                   onClick={() => void submitToolGroup()}
                   type="button"
                 >
-                  {isBusy("tool-group-create") ? "Saving..." : "+ Add Tool Group"}
+                  {isBusy("tool-group-save")
+                    ? "Saving..."
+                    : toolGroupForm.mode === "edit"
+                      ? "Save Changes"
+                      : "+ Add Tool Group"}
                 </button>
               </div>
             </section>

@@ -87,14 +87,19 @@ export interface DashboardToolGroupTool {
   canonical_name: string;
   server: string;
   description?: string;
+  enabled?: boolean;
 }
 
 export interface DashboardToolGroup {
   name: string;
   description?: string;
+  included_servers: string[];
+  included_tools: string[];
+  excluded_tools: string[];
   tool_count: number;
   tools: DashboardToolGroupTool[];
   streamable_http_endpoint: string;
+  discovery_endpoint?: string;
   sse_endpoint: string;
   sse_message_endpoint: string;
 }
@@ -171,7 +176,17 @@ export interface DashboardRegisterServerInput {
 export interface DashboardCreateToolGroupInput {
   name: string;
   description?: string;
-  tools: string[];
+  included_servers?: string[];
+  included_tools?: string[];
+  excluded_tools?: string[];
+  tools?: string[];
+}
+
+export interface DashboardUpdateToolGroupInput {
+  description?: string;
+  included_servers: string[];
+  included_tools: string[];
+  excluded_tools: string[];
 }
 
 export interface DashboardOAuthAuthorizationRequired {
