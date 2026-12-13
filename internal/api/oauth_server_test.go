@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mcpjungle/mcpjungle/internal/service/mcpclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -256,23 +257,36 @@ func TestOAuth21Server_FullAuthorizationCodePKCEFlowAndRevocation(t *testing.T) 
 	var rotatedResp struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rotatedResp))
 	require.NotEqual(t, tokResp.AccessToken, rotatedResp.AccessToken)
+	assert.Equal(t, int64(mcpclient.ResolveOAuthAccessTokenTTL().Seconds()), rotatedResp.ExpiresIn)
 
-	// Replaying the old refresh token fails and revokes the new rotated token too.
+	// Old access token remains valid during the rotation grace window to avoid 401 races on in-flight requests.
+	w = httptest.NewRecorder()
+	graceMCPReq := httptest.NewRequest(http.MethodPost, "/mcp?mode=discovery", bytes.NewBufferString(initMCPBody))
+	graceMCPReq.Header.Set("Content-Type", "application/json")
+	graceMCPReq.Header.Set("Accept", "application/json, text/event-stream")
+	graceMCPReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
+	srv.Router().ServeHTTP(w, graceMCPReq)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	// Replaying the old refresh token fails and revokes both the rotated grace token and the new token.
 	w = httptest.NewRecorder()
 	replayRefReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(refreshForm.Encode()))
 	replayRefReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	srv.Router().ServeHTTP(w, replayRefReq)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 
-	w = httptest.NewRecorder()
-	revokedMCPReq := httptest.NewRequest(http.MethodPost, "/mcp?mode=discovery", bytes.NewBufferString(initMCPBody))
-	revokedMCPReq.Header.Set("Content-Type", "application/json")
-	revokedMCPReq.Header.Set("Authorization", "Bearer "+rotatedResp.AccessToken)
-	srv.Router().ServeHTTP(w, revokedMCPReq)
-	require.Equal(t, http.StatusUnauthorized, w.Code)
+	for _, revokedTok := range []string{tokResp.AccessToken, rotatedResp.AccessToken} {
+		w = httptest.NewRecorder()
+		revokedMCPReq := httptest.NewRequest(http.MethodPost, "/mcp?mode=discovery", bytes.NewBufferString(initMCPBody))
+		revokedMCPReq.Header.Set("Content-Type", "application/json")
+		revokedMCPReq.Header.Set("Authorization", "Bearer "+revokedTok)
+		srv.Router().ServeHTTP(w, revokedMCPReq)
+		require.Equal(t, http.StatusUnauthorized, w.Code)
+	}
 }
 
 func TestOAuth21Server_PerDeviceGrantsListingAndSingleRevocation(t *testing.T) {

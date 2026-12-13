@@ -144,6 +144,7 @@ func issueTokenRowTx(
 	if grantCreatedAt.IsZero() {
 		grantCreatedAt = now
 	}
+	accessTTL := ResolveOAuthAccessTokenTTL()
 	row := model.OAuthToken{
 		FamilyID:         familyID,
 		ClientName:       client.Name,
@@ -155,7 +156,7 @@ func issueTokenRowTx(
 		ClientIP:         truncateOAuthMeta(clientIP, 64),
 		UserAgent:        truncateOAuthMeta(userAgent, 256),
 		GrantCreatedAt:   grantCreatedAt,
-		AccessExpiresAt:  now.Add(OAuthAccessTokenTTL),
+		AccessExpiresAt:  now.Add(accessTTL),
 		RefreshExpiresAt: now.Add(OAuthRefreshTokenTTL),
 	}
 	if err := tx.Create(&row).Error; err != nil {
@@ -166,7 +167,7 @@ func issueTokenRowTx(
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		TokenType:    "Bearer",
-		ExpiresIn:    int64(OAuthAccessTokenTTL.Seconds()),
+		ExpiresIn:    int64(accessTTL.Seconds()),
 		Scope:        scope,
 	}, nil
 }
@@ -298,13 +299,20 @@ func (m *McpClientService) RefreshOAuthToken(in RefreshOAuthTokenInput) (*Issued
 		effUA = tok.UserAgent
 	}
 
+	graceDeadline := now.Add(OAuthRotationGracePeriod)
+	if tok.AccessExpiresAt.Before(graceDeadline) {
+		graceDeadline = tok.AccessExpiresAt
+	}
+
 	var pair *IssuedOAuthTokenPair
 	err = m.db.Transaction(func(tx *gorm.DB) error {
+		// Mark rotated_at immediately so replaying the old refresh token still revokes the family,
+		// while keeping the old access token valid until graceDeadline to avoid 401 races on in-flight requests.
 		res := tx.Model(&model.OAuthToken{}).
 			Where("id = ? AND rotated_at IS NULL AND revoked_at IS NULL", tok.ID).
 			Updates(map[string]any{
-				"rotated_at": now,
-				"revoked_at": now,
+				"rotated_at":        now,
+				"access_expires_at": graceDeadline,
 			})
 		if res.Error != nil {
 			return res.Error

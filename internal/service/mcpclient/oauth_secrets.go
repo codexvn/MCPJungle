@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,9 +20,12 @@ import (
 )
 
 const (
-	OAuthAuthCodeTTL     = 5 * time.Minute
-	OAuthAccessTokenTTL  = time.Hour
-	OAuthRefreshTokenTTL = 30 * 24 * time.Hour
+	OAuthAuthCodeTTL         = 5 * time.Minute
+	OAuthAccessTokenTTL      = 24 * time.Hour
+	OAuthRefreshTokenTTL     = 30 * 24 * time.Hour
+	OAuthRotationGracePeriod = 2 * time.Minute
+
+	OAuthAccessTokenTTLEnvVar = "MCPJUNGLE_OAUTH_ACCESS_TOKEN_TTL"
 
 	oauthClientIDPrefix     = "mcj_cid_"
 	oauthClientSecretPrefix = "mcj_cs_"
@@ -28,6 +33,27 @@ const (
 	oauthAccessTokenPrefix  = "mcj_at_"
 	oauthRefreshTokenPrefix = "mcj_rt_"
 )
+
+// ResolveOAuthAccessTokenTTL returns the configured OAuth access token TTL from
+// MCPJUNGLE_OAUTH_ACCESS_TOKEN_TTL (accepts Go durations like "24h"/"30m" or day shorthand like "7d"),
+// falling back to OAuthAccessTokenTTL (24h) when unset or invalid.
+func ResolveOAuthAccessTokenTTL() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(OAuthAccessTokenTTLEnvVar))
+	if raw == "" {
+		return OAuthAccessTokenTTL
+	}
+	if strings.HasSuffix(strings.ToLower(raw), "d") {
+		daysStr := strings.TrimSpace(raw[:len(raw)-1])
+		if days, err := strconv.Atoi(daysStr); err == nil && days > 0 {
+			return time.Duration(days) * 24 * time.Hour
+		}
+		return OAuthAccessTokenTTL
+	}
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		return d
+	}
+	return OAuthAccessTokenTTL
+}
 
 // OAuthError represents a standards-compliant OAuth 2.1 error response (RFC 6749 §5.2).
 type OAuthError struct {
