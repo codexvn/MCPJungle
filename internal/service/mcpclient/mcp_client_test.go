@@ -184,14 +184,10 @@ func TestGetClientByTokenNotFound(t *testing.T) {
 }
 
 func TestDeleteClient(t *testing.T) {
-	db, err := testhelpers.CreateTestDB()
-	testhelpers.AssertNoError(t, err)
+	setup := testhelpers.SetupTestDB(t)
+	defer setup.Cleanup()
 
-	// Auto-migrate the McpClient model
-	err = db.AutoMigrate(&model.McpClient{})
-	testhelpers.AssertNoError(t, err)
-
-	svc := NewMCPClientService(db)
+	svc := NewMCPClientService(setup.DB)
 
 	// Create a test client
 	clientInput := model.McpClient{
@@ -213,17 +209,13 @@ func TestDeleteClient(t *testing.T) {
 }
 
 func TestDeleteClientNotFound(t *testing.T) {
-	db, err := testhelpers.CreateTestDB()
-	testhelpers.AssertNoError(t, err)
+	setup := testhelpers.SetupTestDB(t)
+	defer setup.Cleanup()
 
-	// Auto-migrate the McpClient model
-	err = db.AutoMigrate(&model.McpClient{})
-	testhelpers.AssertNoError(t, err)
-
-	svc := NewMCPClientService(db)
+	svc := NewMCPClientService(setup.DB)
 
 	// Try to delete non-existent client
-	err = svc.DeleteClient("non-existent-client")
+	err := svc.DeleteClient("non-existent-client")
 	testhelpers.AssertNoError(t, err) // DeleteClient is idempotent and doesn't error on non-existent clients
 }
 

@@ -22,6 +22,31 @@ type McpClient struct {
 	// that this client is allowed to view and call.
 	// Storing the list as a JSON array keeps compatibility with the existing schema.
 	AllowList datatypes.JSON `json:"allow_list" gorm:"type:jsonb; not null"`
+
+	// Optional OAuth 2.1 credentials for browser/cloud MCP clients (e.g. Gemini, Claude, ChatGPT).
+	// When OAuthClientID is non-empty and OAuthClientSecretHash is set, this client can
+	// authenticate via OAuth 2.1 Authorization Code + PKCE (S256) in addition to static Bearer tokens.
+	OAuthClientID         string         `json:"oauth_client_id,omitempty" gorm:"index"`
+	OAuthClientSecretHash string         `json:"-"`
+	OAuthSecretPreview    string         `json:"oauth_secret_preview,omitempty"`
+	OAuthRedirectURIs     datatypes.JSON `json:"oauth_redirect_uris,omitempty" gorm:"type:jsonb"`
+}
+
+// IsOAuthEnabled returns true if OAuth 2.1 is enabled for this client.
+func (c *McpClient) IsOAuthEnabled() bool {
+	return c != nil && strings.TrimSpace(c.OAuthClientID) != ""
+}
+
+// GetOAuthRedirectURIs returns the configured exact redirect URI allow-list (empty means any HTTPS/loopback URI with admin consent).
+func (c *McpClient) GetOAuthRedirectURIs() []string {
+	if c == nil || len(c.OAuthRedirectURIs) == 0 {
+		return []string{}
+	}
+	var uris []string
+	if err := json.Unmarshal(c.OAuthRedirectURIs, &uris); err != nil || uris == nil {
+		return []string{}
+	}
+	return uris
 }
 
 // CheckHasServerAccess returns true if this client has access to the specified MCP server.
