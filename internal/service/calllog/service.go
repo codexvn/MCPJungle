@@ -25,7 +25,7 @@ import (
 const (
 	DefaultMaxHotRows      = 20000
 	DefaultArchiveBatch    = 10000
-	DefaultMaxPayloadBytes = 64 * 1024
+	DefaultMaxPayloadBytes = 16 * 1024 * 1024
 	defaultWriteQueueSize  = 2048
 	defaultFlushInterval   = 200 * time.Millisecond
 	defaultFlushBatchSize  = 50

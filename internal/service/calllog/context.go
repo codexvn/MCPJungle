@@ -120,14 +120,14 @@ func SanitizeHeaders(h http.Header) map[string]string {
 	return out
 }
 
-// SanitizePayload sanitizes sensitive keys and strips oversized base64 media payloads,
+// SanitizePayload sanitizes sensitive keys while preserving original media base64 payloads,
 // then marshals to compact JSON capped at maxBytes.
 func SanitizePayload(v any, maxBytes int) (string, int64, bool) {
 	if v == nil {
 		return "", 0, false
 	}
 	if maxBytes <= 0 {
-		maxBytes = 64 * 1024
+		maxBytes = DefaultMaxPayloadBytes
 	}
 
 	// Normalize through JSON so structs (like mcp.CallToolResult) become inspectable maps/slices.
@@ -203,21 +203,6 @@ func truncateStringsAny(v any, maxStrBytes int) any {
 func sanitizeAny(v any) any {
 	switch val := v.(type) {
 	case map[string]any:
-		// Detect MCP image/audio content blocks containing raw base64 data.
-		if t, ok := val["type"].(string); ok && (t == "image" || t == "audio") {
-			if dataStr, ok := val["data"].(string); ok && len(dataStr) > 1024 {
-				cp := make(map[string]any, len(val)+1)
-				for k, elem := range val {
-					if k == "data" {
-						cp["data"] = "[OMITTED_BINARY_BASE64]"
-						cp["omitted_bytes"] = len(dataStr)
-					} else {
-						cp[k] = sanitizeAny(elem)
-					}
-				}
-				return cp
-			}
-		}
 		out := make(map[string]any, len(val))
 		for k, elem := range val {
 			if sensitiveKeyPattern.MatchString(k) {

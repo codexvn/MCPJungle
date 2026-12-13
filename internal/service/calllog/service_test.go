@@ -315,3 +315,40 @@ func TestCallDescriptionPersistenceSearchAndArchive(t *testing.T) {
 	assert.Equal(t, "archive", detail.Source)
 	assert.Equal(t, "重启远程 Caddy 服务以加载新的反代规则", detail.Description)
 }
+
+func TestSanitizePayload_PreservesBase64ImageDataUntouched(t *testing.T) {
+	imgBase64 := strings.Repeat("QUJDREVGR0hJSktMTU5PUA==", 8000) // ~192 KB base64 payload
+	payload := map[string]any{
+		"content": []any{
+			map[string]any{
+				"type":     "image",
+				"mimeType": "image/jpeg",
+				"data":     imgBase64,
+			},
+			map[string]any{
+				"type": "text",
+				"text": "screenshot captured",
+			},
+		},
+	}
+
+	raw, origBytes, truncated := SanitizePayload(payload, 0)
+	assert.False(t, truncated)
+	assert.Greater(t, origBytes, int64(len(imgBase64)))
+	assert.NotContains(t, raw, "OMITTED_BINARY_BASE64")
+	assert.NotContains(t, raw, "omitted_bytes")
+
+	var decoded struct {
+		Content []map[string]any `json:"content"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &decoded))
+	require.Len(t, decoded.Content, 2)
+	assert.Equal(t, imgBase64, decoded.Content[0]["data"])
+	assert.Equal(t, "image/jpeg", decoded.Content[0]["mimeType"])
+
+	// Summary preview stays compact and never dumps raw base64 into table cells.
+	preview := extractResponsePreview(raw, "")
+	assert.Contains(t, preview, "[image · image/jpeg ·")
+	assert.Contains(t, preview, "screenshot captured")
+	assert.Less(t, len(preview), 500)
+}

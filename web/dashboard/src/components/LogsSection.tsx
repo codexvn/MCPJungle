@@ -173,9 +173,27 @@ function upsertSearchToken(raw: string, key: string, value: string): string {
 
 type ModelResponseBlock =
   | { kind: "text"; label: string; text: string }
-  | { kind: "media"; label: string; mediaType: string; mimeType: string; approxBytes: number }
+  | {
+      kind: "media";
+      label: string;
+      mediaType: string;
+      mimeType: string;
+      approxBytes: number;
+      dataUrl?: string;
+      omitted?: boolean;
+    }
   | { kind: "resource"; label: string; uri: string; mimeType?: string; text?: string; approxBytes?: number }
   | { kind: "json"; label: string; text: string };
+
+interface LightboxImageState {
+  src: string;
+  mimeType: string;
+  label: string;
+  approxBytes: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  zoomed: boolean;
+}
 
 interface ParsedModelResponse {
   isEnvelope: boolean;
@@ -270,15 +288,26 @@ function parseModelResponse(raw?: string): ParsedModelResponse {
           return;
         }
         if (typ === "image" || typ === "audio") {
-          const mimeType = typeof rec.mimeType === "string" ? rec.mimeType : "unknown";
-          const dataStr = typeof rec.data === "string" ? rec.data : "";
-          const approxBytes = Math.floor((dataStr.length * 3) / 4);
+          const mimeType = typeof rec.mimeType === "string" && rec.mimeType.trim() ? rec.mimeType.trim() : "application/octet-stream";
+          const dataStr = typeof rec.data === "string" ? rec.data.trim() : "";
+          const isOmitted = !dataStr || dataStr === "[OMITTED_BINARY_BASE64]";
+          const omittedBytes = typeof rec.omitted_bytes === "number" ? rec.omitted_bytes : 0;
+          const approxBytes = isOmitted
+            ? Math.floor((omittedBytes * 3) / 4)
+            : Math.floor((dataStr.length * 3) / 4);
+          const dataUrl = isOmitted
+            ? undefined
+            : dataStr.startsWith("data:")
+              ? dataStr
+              : `data:${mimeType};base64,${dataStr}`;
           blocks.push({
             kind: "media",
             label: `${prefix} · ${typ}`,
             mediaType: typ,
             mimeType,
             approxBytes,
+            dataUrl,
+            omitted: isOmitted,
           });
           return;
         }
@@ -393,6 +422,20 @@ function downloadTextFile(filename: string, content: string) {
   URL.revokeObjectURL(url);
 }
 
+function mimeToExtension(mimeType: string): string {
+  const sub = (mimeType.split("/")[1] || "bin").split(";")[0].trim().toLowerCase();
+  if (sub === "jpeg") return "jpg";
+  if (sub === "svg+xml") return "svg";
+  return sub || "bin";
+}
+
+function downloadDataUrl(filename: string, dataUrl: string) {
+  const a = document.createElement("a");
+  a.href = dataUrl;
+  a.download = filename;
+  a.click();
+}
+
 export function LogsSection({
   onFeedback,
   extraClients = [],
@@ -437,6 +480,7 @@ export function LogsSection({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [showFullLargePayload, setShowFullLargePayload] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<LightboxImageState | null>(null);
 
   // Interactive search filter hints & cell hover preview
   const [searchFocused, setSearchFocused] = useState(false);
@@ -460,16 +504,19 @@ export function LogsSection({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  // Escape closes drawer
+  // Escape closes image lightbox first, then detail drawer
   useEffect(() => {
     function onKeyDown(ev: KeyboardEvent) {
-      if (ev.key === "Escape" && drawerOpen) {
+      if (ev.key !== "Escape") return;
+      if (lightboxImage) {
+        setLightboxImage(null);
+      } else if (drawerOpen) {
         setDrawerOpen(false);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawerOpen]);
+  }, [lightboxImage, drawerOpen]);
 
   const queryParams = useMemo<DashboardLogQueryParams>(
     () => ({
@@ -994,14 +1041,83 @@ export function LogsSection({
             {block.kind === "text" || block.kind === "json" ? (
               <pre className={`logs-model-pre ${compact ? "is-compact" : ""}`}>{block.text}</pre>
             ) : block.kind === "media" ? (
-              <div className="logs-model-media-meta">
-                <code>
-                  [{block.mediaType} · {block.mimeType} · ~{formatBytes(block.approxBytes)}]
-                </code>
-                <span className="table-secondary">
-                  Media preview disabled. Switch to Raw JSON to inspect the encoded payload.
-                </span>
-              </div>
+              block.mediaType === "image" && block.dataUrl ? (
+                <div className="logs-model-image-wrap">
+                  <button
+                    className="logs-model-image-btn"
+                    onClick={() =>
+                      setLightboxImage({
+                        src: block.dataUrl!,
+                        mimeType: block.mimeType,
+                        label: detail ? `Call #${detail.id} · ${block.label}` : block.label,
+                        approxBytes: block.approxBytes,
+                        zoomed: false,
+                      })
+                    }
+                    title="Click to inspect full image"
+                    type="button"
+                  >
+                    <img
+                      alt={block.label}
+                      className={`logs-model-image-thumb ${compact ? "is-compact" : ""}`}
+                      loading="lazy"
+                      src={block.dataUrl}
+                    />
+                  </button>
+                  <div className="logs-model-image-bar">
+                    <span className="table-secondary">
+                      {block.mimeType} · ~{formatBytes(block.approxBytes)} · Click image to zoom
+                    </span>
+                    <div className="toolbar-cluster">
+                      <button
+                        className="secondary-action logs-compact-btn"
+                        onClick={() =>
+                          setLightboxImage({
+                            src: block.dataUrl!,
+                            mimeType: block.mimeType,
+                            label: detail ? `Call #${detail.id} · ${block.label}` : block.label,
+                            approxBytes: block.approxBytes,
+                            zoomed: false,
+                          })
+                        }
+                        type="button"
+                      >
+                        Zoom
+                      </button>
+                      <button
+                        className="secondary-action logs-compact-btn"
+                        onClick={() =>
+                          downloadDataUrl(
+                            `call_${detail?.id ?? "log"}_${idx + 1}.${mimeToExtension(block.mimeType)}`,
+                            block.dataUrl!,
+                          )
+                        }
+                        type="button"
+                      >
+                        Download
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : block.mediaType === "audio" && block.dataUrl ? (
+                <div className="logs-model-media-meta">
+                  <audio className="logs-model-audio" controls src={block.dataUrl} />
+                  <code>
+                    [{block.mediaType} · {block.mimeType} · ~{formatBytes(block.approxBytes)}]
+                  </code>
+                </div>
+              ) : (
+                <div className="logs-model-media-meta">
+                  <code>
+                    [{block.mediaType} · {block.mimeType} · ~{formatBytes(block.approxBytes)}]
+                  </code>
+                  <span className="table-secondary">
+                    {block.omitted
+                      ? "Binary payload was omitted in this historical log record."
+                      : "Unsupported media payload. Switch to Raw JSON to inspect."}
+                  </span>
+                </div>
+              )
             ) : (
               <div className="logs-model-resource">
                 <div className="logs-model-resource-uri">
@@ -2305,6 +2421,99 @@ export function LogsSection({
         >
           <div className="logs-hover-preview-head">{hoverPreview.label}</div>
           <pre>{hoverPreview.text}</pre>
+        </div>
+      ) : null}
+
+      {lightboxImage ? (
+        <div
+          aria-label={lightboxImage.label}
+          aria-modal="true"
+          className="logs-lightbox-backdrop"
+          onClick={() => setLightboxImage(null)}
+          role="dialog"
+        >
+          <div className="logs-lightbox-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="logs-lightbox-header">
+              <div className="logs-lightbox-title">
+                <span>{lightboxImage.label}</span>
+                <span className="logs-lightbox-meta">
+                  {lightboxImage.mimeType}
+                  {lightboxImage.naturalWidth && lightboxImage.naturalHeight
+                    ? ` · ${lightboxImage.naturalWidth}×${lightboxImage.naturalHeight}`
+                    : ""}
+                  {` · ~${formatBytes(lightboxImage.approxBytes)}`}
+                </span>
+              </div>
+              <div className="logs-lightbox-actions">
+                <button
+                  className="logs-lightbox-btn"
+                  onClick={() =>
+                    setLightboxImage((prev) => (prev ? { ...prev, zoomed: !prev.zoomed } : null))
+                  }
+                  type="button"
+                >
+                  {lightboxImage.zoomed ? "Fit to Screen" : "100% Original"}
+                </button>
+                <button
+                  className="logs-lightbox-btn"
+                  onClick={() => {
+                    void fetch(lightboxImage.src)
+                      .then((res) => res.blob())
+                      .then((blob) => {
+                        const blobUrl = URL.createObjectURL(blob);
+                        window.open(blobUrl, "_blank", "noopener,noreferrer");
+                        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+                      });
+                  }}
+                  type="button"
+                >
+                  Open in Tab
+                </button>
+                <button
+                  className="logs-lightbox-btn"
+                  onClick={() =>
+                    downloadDataUrl(
+                      `call_${detail?.id ?? "image"}.${mimeToExtension(lightboxImage.mimeType)}`,
+                      lightboxImage.src,
+                    )
+                  }
+                  type="button"
+                >
+                  Download
+                </button>
+                <button
+                  className="logs-lightbox-btn"
+                  onClick={() => setLightboxImage(null)}
+                  type="button"
+                >
+                  Close (Esc)
+                </button>
+              </div>
+            </div>
+            <div
+              className={`logs-lightbox-stage ${lightboxImage.zoomed ? "is-zoomed" : ""}`}
+              onClick={() => setLightboxImage(null)}
+            >
+              <img
+                alt={lightboxImage.label}
+                className={`logs-lightbox-img ${lightboxImage.zoomed ? "is-zoomed" : ""}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxImage((prev) => (prev ? { ...prev, zoomed: !prev.zoomed } : null));
+                }}
+                onLoad={(e) => {
+                  const img = e.currentTarget;
+                  setLightboxImage((prev) =>
+                    prev && prev.src === lightboxImage.src
+                      ? { ...prev, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight }
+                      : prev,
+                  );
+                }}
+                src={lightboxImage.src}
+                title={lightboxImage.zoomed ? "Click to fit to screen" : "Click to zoom to 100%"}
+              />
+            </div>
+          </div>
         </div>
       ) : null}
     </section>
