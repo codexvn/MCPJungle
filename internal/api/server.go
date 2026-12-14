@@ -259,6 +259,7 @@ func (s *Server) setupRouter() (*gin.Engine, error) {
 	r.GET("/.well-known/oauth-authorization-server", s.oauthAuthorizationServerMetadataHandler())
 	r.GET("/oauth/authorize", s.requireInitialized(), requireEnterpriseMode, s.oauthAuthorizeGetHandler())
 	r.POST("/oauth/authorize", s.requireInitialized(), requireEnterpriseMode, s.oauthAuthorizePostHandler())
+	r.POST("/oauth/register", s.requireInitialized(), requireEnterpriseMode, s.oauthRegisterHandler())
 	r.POST("/oauth/token", s.requireInitialized(), requireEnterpriseMode, s.oauthTokenHandler())
 	r.POST("/oauth/revoke", s.requireInitialized(), requireEnterpriseMode, s.oauthRevokeHandler())
 

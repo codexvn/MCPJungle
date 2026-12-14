@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -71,6 +72,7 @@ func (s *Server) oauthAuthorizationServerMetadataHandler() gin.HandlerFunc {
 			"issuer":                                base,
 			"authorization_endpoint":                base + "/oauth/authorize",
 			"token_endpoint":                        base + "/oauth/token",
+			"registration_endpoint":                 base + "/oauth/register",
 			"revocation_endpoint":                   base + "/oauth/revoke",
 			"response_types_supported":              []string{"code"},
 			"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
@@ -526,5 +528,141 @@ func (s *Server) oauthRevokeHandler() gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"revoked": true})
+	}
+}
+
+type oauthRegisterRequest struct {
+	ClientName              string   `json:"client_name"`
+	Description             string   `json:"client_description"`
+	RedirectURIs            []string `json:"redirect_uris"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+	GrantTypes              []string `json:"grant_types"`
+	ResponseTypes           []string `json:"response_types"`
+	Scope                   string   `json:"scope"`
+}
+
+func writeOAuthRegisterError(c *gin.Context, code, description string) {
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusBadRequest, gin.H{
+		"error":             code,
+		"error_description": description,
+	})
+}
+
+func newDCRClientName() (string, error) {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return "dcr_" + hex.EncodeToString(buf), nil
+}
+
+// oauthRegisterHandler implements RFC 7591 Dynamic Client Registration for the built-in
+// OAuth 2.1 authorization server. Registered clients still require administrator consent
+// before any authorization code can be issued.
+func (s *Server) oauthRegisterHandler() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		req := oauthRegisterRequest{}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+		if err := json.NewDecoder(c.Request.Body).Decode(&req); err != nil {
+			writeOAuthRegisterError(c, "invalid_client_metadata", "invalid JSON registration request")
+			return
+		}
+		seenURIs := make(map[string]struct{})
+		redirectURIs := make([]string, 0, len(req.RedirectURIs))
+		for _, raw := range req.RedirectURIs {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
+			}
+			if err := mcpclient.ValidateOAuthRedirectURISyntax(trimmed); err != nil {
+				writeOAuthRegisterError(c, "invalid_redirect_uri", err.Error())
+				return
+			}
+			if _, dup := seenURIs[trimmed]; dup {
+				continue
+			}
+			seenURIs[trimmed] = struct{}{}
+			redirectURIs = append(redirectURIs, trimmed)
+		}
+		if len(redirectURIs) == 0 {
+			writeOAuthRegisterError(c, "invalid_redirect_uri", "at least one valid redirect_uri is required")
+			return
+		}
+		if len(redirectURIs) > 50 {
+			writeOAuthRegisterError(c, "invalid_redirect_uri", "too many redirect_uris")
+			return
+		}
+		authMethod := strings.TrimSpace(req.TokenEndpointAuthMethod)
+		if authMethod == "" {
+			authMethod = "client_secret_basic"
+		}
+		if authMethod != "client_secret_basic" && authMethod != "client_secret_post" {
+			writeOAuthRegisterError(c, "invalid_client_metadata", "supported token_endpoint_auth_method values are client_secret_basic and client_secret_post")
+			return
+		}
+		for _, gt := range req.GrantTypes {
+			if gt != "authorization_code" && gt != "refresh_token" {
+				writeOAuthRegisterError(c, "invalid_client_metadata", "unsupported grant_type: "+gt)
+				return
+			}
+		}
+		for _, rt := range req.ResponseTypes {
+			if rt != "code" {
+				writeOAuthRegisterError(c, "invalid_client_metadata", "unsupported response_type: "+rt)
+				return
+			}
+		}
+
+		clientName, err := newDCRClientName()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "server_error", "error_description": "failed to generate client name"})
+			return
+		}
+		description := strings.TrimSpace(req.Description)
+		if description == "" {
+			description = "Dynamic OAuth client"
+		}
+		displayName := strings.TrimSpace(req.ClientName)
+		if displayName != "" {
+			if len(displayName) > 120 {
+				displayName = displayName[:120]
+			}
+			description = displayName + " (" + description + ")"
+		}
+		if len(description) > 200 {
+			description = description[:200]
+		}
+		if _, err := s.mcpClientService.CreateClient(model.McpClient{
+			Name:        clientName,
+			Description: description,
+			AllowList:   []byte(`["*"]`),
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "server_error", "error_description": "failed to create OAuth client"})
+			return
+		}
+		client, rawSecret, err := s.mcpClientService.ProvisionClientOAuth(clientName, &redirectURIs, false)
+		if err != nil {
+			_ = s.mcpClientService.DeleteClient(clientName)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "server_error", "error_description": "failed to enable OAuth for client"})
+			return
+		}
+		registeredName := displayName
+		if registeredName == "" {
+			registeredName = clientName
+		}
+		c.JSON(http.StatusCreated, gin.H{
+			"client_id":                  client.OAuthClientID,
+			"client_secret":              rawSecret,
+			"client_id_issued_at":        time.Now().Unix(),
+			"client_secret_expires_at":   0,
+			"client_name":                registeredName,
+			"redirect_uris":              redirectURIs,
+			"grant_types":                []string{"authorization_code", "refresh_token"},
+			"response_types":             []string{"code"},
+			"token_endpoint_auth_method": authMethod,
+			"scope":                      "mcp",
+		})
 	}
 }
