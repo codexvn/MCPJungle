@@ -894,29 +894,29 @@ func TestDiscoveryExplainToolFilter_DynamicPerRequestWithoutMutatingBase(t *test
 	}
 
 	hasDesc := func(tool mcp.Tool) bool {
-		_, inProps := tool.InputSchema.Properties["description"]
-		return inProps && slices.Contains(tool.InputSchema.Required, "description")
+		_, inProps := tool.InputSchema.Properties[ExplainDescriptionParam]
+		return inProps && slices.Contains(tool.InputSchema.Required, ExplainDescriptionParam)
 	}
 
-	// 1. explain=write injects description ONLY on execute_tool.
+	// 1. explain=write injects __description ONLY on execute_tool.
 	writeTools := listWithMode(DiscoveryExplainWrite)
 	if !hasDesc(writeTools[metaToolExecuteTool]) {
-		t.Fatalf("explain=write must require description on execute_tool")
+		t.Fatalf("explain=write must require %s on execute_tool", ExplainDescriptionParam)
 	}
 	if hasDesc(writeTools[metaToolExecuteReadOnlyTool]) {
-		t.Fatalf("explain=write must NOT require description on execute_readonly_tool")
+		t.Fatalf("explain=write must NOT require %s on execute_readonly_tool", ExplainDescriptionParam)
 	}
 
-	// 2. explain=all injects description on BOTH execute_tool and execute_readonly_tool.
+	// 2. explain=all injects __description on BOTH execute_tool and execute_readonly_tool.
 	allTools := listWithMode(DiscoveryExplainAll)
 	if !hasDesc(allTools[metaToolExecuteTool]) || !hasDesc(allTools[metaToolExecuteReadOnlyTool]) {
-		t.Fatalf("explain=all must require description on both execute_tool and execute_readonly_tool")
+		t.Fatalf("explain=all must require %s on both execute_tool and execute_readonly_tool", ExplainDescriptionParam)
 	}
 
 	// 3. explain=off still sees clean base schemas (no mutation leaked).
 	offTools := listWithMode(DiscoveryExplainOff)
 	if hasDesc(offTools[metaToolExecuteTool]) || hasDesc(offTools[metaToolExecuteReadOnlyTool]) {
-		t.Fatalf("explain=off must NOT expose description on execute meta-tools")
+		t.Fatalf("explain=off must NOT expose %s on execute meta-tools", ExplainDescriptionParam)
 	}
 }
 
@@ -938,13 +938,13 @@ func TestDiscoveryExecute_RecordsCallDescriptionInCallLog(t *testing.T) {
 	svc := newDiscoveryTestService(t, db)
 	svc.callLogService = callLogSvc
 
-	// Calling execute_readonly_tool on a non-readonly tool fails closed, and should still persist description in call log.
+	// Calling execute_readonly_tool on a non-readonly tool fails closed, and should still persist __description in call log.
 	res, err := svc.discoveryExecuteReadOnlyToolHandler(
 		devModeContext(),
 		newDiscoveryCallRequest(map[string]any{
-			"tool_name":   "jira__create_issue",
-			"description": "创建一条测试工单",
-			"arguments":   map[string]any{},
+			"tool_name":             "jira__create_issue",
+			ExplainDescriptionParam: "创建一条测试工单",
+			"arguments":             map[string]any{},
 		}),
 	)
 	if err != nil {

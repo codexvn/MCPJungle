@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/mcpjungle/mcpjungle/internal/migrations"
 	"github.com/mcpjungle/mcpjungle/internal/model"
@@ -51,8 +52,8 @@ func setupDashboardLogTestServer(t *testing.T, mode model.ServerMode) (*Server, 
 		}
 	})
 
-	proxy := mcpserver.NewMCPServer("proxy", "0.1.0")
-	sseProxy := mcpserver.NewMCPServer("sse-proxy", "0.1.0")
+	proxy := mcpserver.NewMCPServer("proxy", "0.1.0", mcpserver.WithToolFilter(mcpSvc.ProxyToolFilter))
+	sseProxy := mcpserver.NewMCPServer("sse-proxy", "0.1.0", mcpserver.WithToolFilter(mcpSvc.ProxyToolFilter))
 
 	mcpService, err := mcpSvc.NewMCPService(&mcpSvc.ServiceConfig{
 		DB:                      dbConn,
@@ -286,17 +287,110 @@ func TestDiscoveryExplainQueryParam(t *testing.T) {
 	}
 
 	off := listTools("mode=discovery")
-	assert.NotContains(t, off["execute_tool"].Properties, "description")
-	assert.NotContains(t, off["execute_readonly_tool"].Properties, "description")
+	assert.NotContains(t, off["execute_tool"].Properties, mcpSvc.ExplainDescriptionParam)
+	assert.NotContains(t, off["execute_readonly_tool"].Properties, mcpSvc.ExplainDescriptionParam)
 
 	write := listTools("mode=discovery&explain=write")
-	assert.Contains(t, write["execute_tool"].Properties, "description")
-	assert.Contains(t, write["execute_tool"].Required, "description")
-	assert.NotContains(t, write["execute_readonly_tool"].Properties, "description")
+	assert.Contains(t, write["execute_tool"].Properties, mcpSvc.ExplainDescriptionParam)
+	assert.Contains(t, write["execute_tool"].Required, mcpSvc.ExplainDescriptionParam)
+	assert.NotContains(t, write["execute_readonly_tool"].Properties, mcpSvc.ExplainDescriptionParam)
 
 	all := listTools("mode=discovery&explain=all")
-	assert.Contains(t, all["execute_tool"].Properties, "description")
-	assert.Contains(t, all["execute_tool"].Required, "description")
-	assert.Contains(t, all["execute_readonly_tool"].Properties, "description")
-	assert.Contains(t, all["execute_readonly_tool"].Required, "description")
+	assert.Contains(t, all["execute_tool"].Properties, mcpSvc.ExplainDescriptionParam)
+	assert.Contains(t, all["execute_tool"].Required, mcpSvc.ExplainDescriptionParam)
+	assert.Contains(t, all["execute_readonly_tool"].Properties, mcpSvc.ExplainDescriptionParam)
+	assert.Contains(t, all["execute_readonly_tool"].Required, mcpSvc.ExplainDescriptionParam)
+}
+
+func TestEagerExplainQueryParamAugmentsToolSchemas(t *testing.T) {
+	srv, _ := setupDashboardLogTestServer(t, model.ModeDev)
+
+	readTool := mcpgo.NewTool(
+		"jira__get_issue",
+		mcpgo.WithReadOnlyHintAnnotation(true),
+		mcpgo.WithString("key", mcpgo.Required()),
+	)
+	writeTool := mcpgo.NewTool(
+		"jira__create_issue",
+		mcpgo.WithReadOnlyHintAnnotation(false),
+		mcpgo.WithString("description", mcpgo.Required()),
+	)
+	noopHandler := func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		return mcpgo.NewToolResultText("ok"), nil
+	}
+	srv.mcpProxyServer.AddTool(readTool, noopHandler)
+	srv.mcpProxyServer.AddTool(writeTool, noopHandler)
+
+	listTools := func(query string) map[string]struct {
+		Properties map[string]any `json:"properties"`
+		Required   []string       `json:"required"`
+	} {
+		path := "/mcp"
+		if query != "" {
+			path += "?" + query
+		}
+		initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}`
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(initBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		srv.Router().ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		sessionID := w.Header().Get("Mcp-Session-Id")
+
+		listBody := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+		w = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(listBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if sessionID != "" {
+			req.Header.Set("Mcp-Session-Id", sessionID)
+		}
+		srv.Router().ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+
+		raw := strings.TrimSpace(w.Body.String())
+		for _, line := range strings.Split(raw, "\n") {
+			if strings.HasPrefix(line, "data:") {
+				raw = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				break
+			}
+		}
+		var env struct {
+			Result struct {
+				Tools []struct {
+					Name        string `json:"name"`
+					InputSchema struct {
+						Properties map[string]any `json:"properties"`
+						Required   []string       `json:"required"`
+					} `json:"inputSchema"`
+				} `json:"tools"`
+			} `json:"result"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &env))
+		out := make(map[string]struct {
+			Properties map[string]any `json:"properties"`
+			Required   []string       `json:"required"`
+		}, len(env.Result.Tools))
+		for _, tool := range env.Result.Tools {
+			out[tool.Name] = tool.InputSchema
+		}
+		return out
+	}
+
+	off := listTools("")
+	assert.NotContains(t, off["jira__get_issue"].Properties, mcpSvc.ExplainDescriptionParam)
+	assert.NotContains(t, off["jira__create_issue"].Properties, mcpSvc.ExplainDescriptionParam)
+
+	write := listTools("explain=write")
+	assert.NotContains(t, write["jira__get_issue"].Properties, mcpSvc.ExplainDescriptionParam)
+	assert.Contains(t, write["jira__create_issue"].Properties, mcpSvc.ExplainDescriptionParam)
+	assert.Contains(t, write["jira__create_issue"].Required, mcpSvc.ExplainDescriptionParam)
+	assert.Contains(t, write["jira__create_issue"].Properties, "description")
+
+	all := listTools("explain=all")
+	assert.Contains(t, all["jira__get_issue"].Properties, mcpSvc.ExplainDescriptionParam)
+	assert.Contains(t, all["jira__get_issue"].Required, mcpSvc.ExplainDescriptionParam)
+	assert.Contains(t, all["jira__create_issue"].Properties, mcpSvc.ExplainDescriptionParam)
+	assert.Contains(t, all["jira__create_issue"].Required, mcpSvc.ExplainDescriptionParam)
 }

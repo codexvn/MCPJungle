@@ -536,12 +536,15 @@ export function ClientsSection({
   }
 
   const activeMcpUrl = useMemo(() => {
-    const suffix =
-      connectMode === "discovery"
-        ? connectExplain === "off"
-          ? "?mode=discovery"
-          : `?mode=discovery&explain=${connectExplain}`
-        : "";
+    const params = new URLSearchParams();
+    if (connectMode === "discovery") {
+      params.set("mode", "discovery");
+    }
+    if (connectExplain !== "off") {
+      params.set("explain", connectExplain);
+    }
+    const qs = params.toString();
+    const suffix = qs ? `?${qs}` : "";
     if (connectTarget.startsWith(GROUP_ALLOW_PREFIX)) {
       const gName = connectTarget.slice(GROUP_ALLOW_PREFIX.length).trim();
       if (gName) {
