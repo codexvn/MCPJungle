@@ -34,6 +34,15 @@ func (m *MCPService) MCPProxyToolCallHandler(ctx context.Context, request mcp.Ca
 	started := time.Now()
 	outcome := telemetry.ToolCallOutcomeSuccess
 
+	if calllog.CallKindFromContext(ctx) != "discovery" {
+		if desc, cleanedArgs, found := extractEagerExplainDescription(request.Params.Arguments); found {
+			if desc != "" && calllog.CallDescriptionFromContext(ctx) == "" {
+				ctx = calllog.WithCallDescription(ctx, desc)
+			}
+			request.Params.Arguments = cleanedArgs
+		}
+	}
+
 	name := request.Params.Name
 	serverName, toolName, ok := splitServerToolName(name)
 	if !ok {

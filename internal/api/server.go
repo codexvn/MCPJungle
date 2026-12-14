@@ -119,15 +119,15 @@ type dashboardOAuthSessionResult struct {
 // NewServer initializes a new Gin server for MCPJungle registry and MCP proxy
 func NewServer(opts *ServerOptions) (*Server, error) {
 	s := &Server{
-		mcpProxyServer:        opts.MCPProxyServer,
-		sseMcpProxyServer:     opts.SseMcpProxyServer,
-		mcpService:            opts.MCPService,
-		mcpClientService:      opts.MCPClientService,
-		configService:         opts.ConfigService,
-		userService:           opts.UserService,
-		toolGroupService:      opts.ToolGroupService,
-		dashboardService:      opts.DashboardService,
-		callLogService:        opts.CallLogService,
+		mcpProxyServer:           opts.MCPProxyServer,
+		sseMcpProxyServer:        opts.SseMcpProxyServer,
+		mcpService:               opts.MCPService,
+		mcpClientService:         opts.MCPClientService,
+		configService:            opts.ConfigService,
+		userService:              opts.UserService,
+		toolGroupService:         opts.ToolGroupService,
+		dashboardService:         opts.DashboardService,
+		callLogService:           opts.CallLogService,
 		otelProviders:            opts.OtelProviders,
 		metrics:                  opts.Metrics,
 		revokedDashboardSessions: make(map[string]time.Time),
@@ -306,7 +306,10 @@ func (s *Server) setupRouter() (*gin.Engine, error) {
 		"/message",
 		s.requireInitialized(),
 		s.checkAuthForMcpProxyAccess(),
-		gin.WrapH(sseServer.MessageHandler()),
+		func(c *gin.Context) {
+			applyDiscoveryExplainContext(c)
+			sseServer.MessageHandler().ServeHTTP(c.Writer, c.Request)
+		},
 	)
 	if s.mcpService != nil && s.mcpService.DiscoveryMcpProxyServer() != nil {
 		r.Any(

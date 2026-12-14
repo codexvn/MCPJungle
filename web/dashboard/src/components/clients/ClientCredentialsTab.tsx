@@ -177,40 +177,46 @@ export function ClientCredentialsTab({
             </button>
           </div>
 
-          {connectMode === "discovery" ? (
-            <div className="clients-explain-group">
-              <span className="clients-explain-label">Explain</span>
-              <div className="logs-view-toggle" role="group" aria-label="Discovery execute intent description mode">
-                <button
-                  aria-pressed={connectExplain === "off"}
-                  className={`logs-view-toggle-btn ${connectExplain === "off" ? "is-active" : ""}`}
-                  onClick={() => onConnectExplainChange("off")}
-                  title="Do not require a call description parameter"
-                  type="button"
-                >
-                  Off
-                </button>
-                <button
-                  aria-pressed={connectExplain === "write"}
-                  className={`logs-view-toggle-btn ${connectExplain === "write" ? "is-active" : ""}`}
-                  onClick={() => onConnectExplainChange("write")}
-                  title="Require description on execute_tool (mutating/unannotated calls)"
-                  type="button"
-                >
-                  Write
-                </button>
-                <button
-                  aria-pressed={connectExplain === "all"}
-                  className={`logs-view-toggle-btn ${connectExplain === "all" ? "is-active" : ""}`}
-                  onClick={() => onConnectExplainChange("all")}
-                  title="Require description on both execute_tool and execute_readonly_tool"
-                  type="button"
-                >
-                  All
-                </button>
-              </div>
+          <div className="clients-explain-group">
+            <span className="clients-explain-label">Explain</span>
+            <div className="logs-view-toggle" role="group" aria-label="Tool call intent description mode">
+              <button
+                aria-pressed={connectExplain === "off"}
+                className={`logs-view-toggle-btn ${connectExplain === "off" ? "is-active" : ""}`}
+                onClick={() => onConnectExplainChange("off")}
+                title="Do not require a call description parameter"
+                type="button"
+              >
+                Off
+              </button>
+              <button
+                aria-pressed={connectExplain === "write"}
+                className={`logs-view-toggle-btn ${connectExplain === "write" ? "is-active" : ""}`}
+                onClick={() => onConnectExplainChange("write")}
+                title={
+                  connectMode === "discovery"
+                    ? "Require __description on execute_tool (mutating/unannotated calls)"
+                    : "Require __description on non-read-only tools (mutating/unannotated calls)"
+                }
+                type="button"
+              >
+                Write
+              </button>
+              <button
+                aria-pressed={connectExplain === "all"}
+                className={`logs-view-toggle-btn ${connectExplain === "all" ? "is-active" : ""}`}
+                onClick={() => onConnectExplainChange("all")}
+                title={
+                  connectMode === "discovery"
+                    ? "Require __description on both execute_tool and execute_readonly_tool"
+                    : "Require __description on all tools"
+                }
+                type="button"
+              >
+                All
+              </button>
             </div>
-          ) : null}
+          </div>
         </div>
 
         <div className="clients-oauth-cred-grid">

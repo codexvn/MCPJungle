@@ -16,8 +16,9 @@ const (
 	// discovery-mode MCP server.
 	discoveryModeQueryValue = "discovery"
 
-	// discoveryExplainQueryKey opts into requiring a human-readable `description`
-	// parameter on discovery execute meta-tools (`write` | `all`, with `1`/`true` -> `write`).
+	// discoveryExplainQueryKey opts into requiring a human-readable call intent
+	// description parameter (`__description`) via `write` | `all` (with `1`/`true` -> `write`)
+	// on discovery execute meta-tools and eager proxy tools.
 	discoveryExplainQueryKey = "explain"
 )
 
@@ -27,8 +28,9 @@ func isDiscoveryModeRequest(c *gin.Context) bool {
 	return c.Query(discoveryModeQueryKey) == discoveryModeQueryValue
 }
 
-// applyDiscoveryExplainContext attaches the requested discovery explain mode (if any)
-// to the request context so tools/list dynamically augments execute meta-tool schemas.
+// applyDiscoveryExplainContext attaches the requested explain mode (if any)
+// to the request context so tools/list dynamically augments tool schemas in both
+// discovery and eager proxy modes.
 func applyDiscoveryExplainContext(c *gin.Context) {
 	mode := mcp.ParseDiscoveryExplainMode(c.Query(discoveryExplainQueryKey))
 	if mode == mcp.DiscoveryExplainOff {
@@ -43,8 +45,8 @@ func applyDiscoveryExplainContext(c *gin.Context) {
 // modes share the same client identity and request context.
 func (s *Server) mcpProxyDispatchHandler(eager http.Handler) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		applyDiscoveryExplainContext(c)
 		if isDiscoveryModeRequest(c) {
-			applyDiscoveryExplainContext(c)
 			s.discoveryMu.RLock()
 			h := s.discoveryMcpHandler
 			s.discoveryMu.RUnlock()
@@ -63,8 +65,8 @@ func (s *Server) mcpProxyDispatchHandler(eager http.Handler) gin.HandlerFunc {
 // message routing never mixes the two servers.
 func (s *Server) sseProxyDispatchHandler(eager http.Handler) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		applyDiscoveryExplainContext(c)
 		if isDiscoveryModeRequest(c) {
-			applyDiscoveryExplainContext(c)
 			s.discoveryMu.RLock()
 			h := s.discoverySseHandler
 			s.discoveryMu.RUnlock()

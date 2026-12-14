@@ -103,14 +103,21 @@ const (
 		`(in the user's language). Shown in approval prompts and call logs; not forwarded to the upstream tool.`
 )
 
-// DiscoveryExplainMode controls whether discovery execute meta-tools advertise a required
-// `description` parameter so the caller states the intent of each tool call.
+// DiscoveryExplainMode controls whether MCP tools advertise a required call intent
+// description parameter (ExplainDescriptionParam) in both discovery and eager modes
+// so the caller states the intent of each tool call.
 type DiscoveryExplainMode string
 
 const (
 	DiscoveryExplainOff   DiscoveryExplainMode = ""
 	DiscoveryExplainWrite DiscoveryExplainMode = "write"
 	DiscoveryExplainAll   DiscoveryExplainMode = "all"
+
+	// ExplainDescriptionParam is the unified synthetic argument name injected into
+	// tool schemas when explain mode is enabled (both discovery execute meta-tools
+	// and eager proxy tools). Its double-underscore prefix avoids colliding with
+	// upstream tool parameters such as `description`.
+	ExplainDescriptionParam = "__description"
 )
 
 type discoveryExplainCtxKey struct{}
@@ -155,7 +162,23 @@ func discoveryExplainToolFilter(ctx context.Context, tools []mcp.Tool) []mcp.Too
 	out := make([]mcp.Tool, len(tools))
 	for i, t := range tools {
 		if shouldInjectExplainDescription(mode, t.Name) {
-			out[i] = withExplainDescriptionParam(t)
+			out[i] = withExplainDescriptionParam(t, ExplainDescriptionParam)
+		} else {
+			out[i] = t
+		}
+	}
+	return out
+}
+
+func applyEagerExplainToolFilter(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
+	mode := DiscoveryExplainModeFromContext(ctx)
+	if mode == DiscoveryExplainOff || len(tools) == 0 {
+		return tools
+	}
+	out := make([]mcp.Tool, len(tools))
+	for i, t := range tools {
+		if shouldInjectEagerExplainDescription(mode, t) {
+			out[i] = withExplainDescriptionParam(t, ExplainDescriptionParam)
 		} else {
 			out[i] = t
 		}
@@ -174,25 +197,119 @@ func shouldInjectExplainDescription(mode DiscoveryExplainMode, toolName string) 
 	}
 }
 
-func withExplainDescriptionParam(tool mcp.Tool) mcp.Tool {
+func isMcpToolReadOnly(tool mcp.Tool) bool {
+	return tool.Annotations.ReadOnlyHint != nil && *tool.Annotations.ReadOnlyHint
+}
+
+func shouldInjectEagerExplainDescription(mode DiscoveryExplainMode, tool mcp.Tool) bool {
+	switch mode {
+	case DiscoveryExplainWrite:
+		return !isMcpToolReadOnly(tool)
+	case DiscoveryExplainAll:
+		return true
+	default:
+		return false
+	}
+}
+
+func extractEagerExplainDescription(rawArgs any) (string, any, bool) {
+	args, ok := rawArgs.(map[string]any)
+	if !ok {
+		return "", rawArgs, false
+	}
+	val, exists := args[ExplainDescriptionParam]
+	if !exists {
+		return "", rawArgs, false
+	}
+	var desc string
+	if s, ok := val.(string); ok {
+		desc = strings.TrimSpace(s)
+	}
+	cleaned := make(map[string]any, len(args)-1)
+	for k, v := range args {
+		if k == ExplainDescriptionParam {
+			continue
+		}
+		cleaned[k] = v
+	}
+	return desc, cleaned, true
+}
+
+func withExplainDescriptionParam(tool mcp.Tool, paramName string) mcp.Tool {
+	if len(tool.RawInputSchema) > 0 {
+		var raw map[string]any
+		if err := json.Unmarshal(tool.RawInputSchema, &raw); err != nil {
+			return tool
+		}
+		if schemaType, ok := raw["type"].(string); ok && schemaType != "" && schemaType != "object" {
+			return tool
+		}
+		if raw["type"] == nil {
+			raw["type"] = "object"
+		}
+		origProps, _ := raw["properties"].(map[string]any)
+		props := make(map[string]any, len(origProps)+1)
+		for k, v := range origProps {
+			props[k] = v
+		}
+		if _, exists := props[paramName]; !exists {
+			props[paramName] = map[string]any{
+				"type":        "string",
+				"description": executeToolCallDescriptionParamDoc,
+			}
+		}
+		raw["properties"] = props
+
+		var req []any
+		hasParam := false
+		if origReq, ok := raw["required"].([]any); ok {
+			req = make([]any, 0, len(origReq)+1)
+			for _, r := range origReq {
+				req = append(req, r)
+				if s, ok := r.(string); ok && s == paramName {
+					hasParam = true
+				}
+			}
+		} else {
+			req = make([]any, 0, 1)
+		}
+		if !hasParam {
+			req = append(req, paramName)
+		}
+		raw["required"] = req
+
+		if encoded, err := json.Marshal(raw); err == nil {
+			tool.RawInputSchema = encoded
+		}
+		return tool
+	}
+
+	if tool.InputSchema.Type != "" && tool.InputSchema.Type != "object" {
+		return tool
+	}
+	if tool.InputSchema.Type == "" {
+		tool.InputSchema.Type = "object"
+	}
 	props := make(map[string]any, len(tool.InputSchema.Properties)+1)
 	for k, v := range tool.InputSchema.Properties {
 		props[k] = v
 	}
-	props["description"] = map[string]any{
-		"type":        "string",
-		"description": executeToolCallDescriptionParamDoc,
-	}
-	req := make([]string, 0, len(tool.InputSchema.Required)+1)
-	hasDesc := false
-	for _, r := range tool.InputSchema.Required {
-		req = append(req, r)
-		if r == "description" {
-			hasDesc = true
+	if _, exists := props[paramName]; !exists {
+		props[paramName] = map[string]any{
+			"type":        "string",
+			"description": executeToolCallDescriptionParamDoc,
 		}
 	}
-	if !hasDesc {
-		req = append(req, "description")
+	req := make([]string, 0, len(tool.InputSchema.Required)+1)
+	hasParam := false
+	for _, r := range tool.InputSchema.Required {
+		req = append(req, r)
+		if r == paramName {
+			hasParam = true
+		}
+	}
+	if !hasParam {
+		req = append(req, paramName)
 	}
 	tool.InputSchema.Properties = props
 	tool.InputSchema.Required = req
@@ -667,7 +784,11 @@ func (m *MCPService) discoveryExecuteToolHandlerWithScope(
 	if readOnlyOnly {
 		metaName = metaToolExecuteReadOnlyTool
 	}
-	if desc := strings.TrimSpace(request.GetString("description", "")); desc != "" {
+	desc := strings.TrimSpace(request.GetString(ExplainDescriptionParam, ""))
+	if desc == "" {
+		desc = strings.TrimSpace(request.GetString("description", ""))
+	}
+	if desc != "" {
 		ctx = calllog.WithCallDescription(ctx, desc)
 	}
 	name := strings.TrimSpace(request.GetString("tool_name", ""))

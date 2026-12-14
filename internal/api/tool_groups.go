@@ -291,8 +291,8 @@ func (s *Server) toolGroupMCPServerCallHandler() gin.HandlerFunc {
 		groupName := c.Param("name")
 		var groupMcpServer *server.MCPServer
 
+		applyDiscoveryExplainContext(c)
 		if isDiscoveryModeRequest(c) {
-			applyDiscoveryExplainContext(c)
 			var err error
 			groupMcpServer, err = s.toolGroupService.NewDiscoveryMCPServer(c.Request.Context(), groupName)
 			if err != nil {
@@ -357,6 +357,7 @@ func (s *Server) toolGroupSseMCPServerCallHandler() gin.HandlerFunc {
 			return
 		}
 
+		applyDiscoveryExplainContext(c)
 		groupSseMcpServer.SSEHandler().ServeHTTP(c.Writer, c.Request)
 	}
 }
@@ -375,6 +376,7 @@ func (s *Server) toolGroupSseMCPServerCallMessageHandler() gin.HandlerFunc {
 			return
 		}
 
+		applyDiscoveryExplainContext(c)
 		groupSseMcpServer.MessageHandler().ServeHTTP(c.Writer, c.Request)
 	}
 }

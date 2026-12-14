@@ -3,11 +3,13 @@ package mcp
 import (
 	"context"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/mcpjungle/mcpjungle/internal/model"
+	"github.com/mcpjungle/mcpjungle/internal/service/calllog"
 	"github.com/mcpjungle/mcpjungle/internal/telemetry"
 	"github.com/mcpjungle/mcpjungle/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -176,4 +178,76 @@ func TestInitMCPProxyServer_LoadsEnabledEntitiesIntoCorrectProxyServers(t *testi
 	require.NoError(t, err)
 	require.Len(t, sseResourceList.Resources, 1)
 	assert.Equal(t, []string{buildResourceURI("sse-server", "resource://sse/status")}, []string{sseResourceList.Resources[0].URI})
+}
+
+func TestMCPProxyToolCallHandler_ExtractsAndStripsEagerExplainDescription(t *testing.T) {
+	db := setupTestDBForProxyAdditional(t)
+	require.NoError(t, db.AutoMigrate(&model.ToolCallLog{}))
+
+	callLogSvc, err := calllog.NewService(calllog.Config{
+		DB:         db,
+		ArchiveDir: filepath.Join(t.TempDir(), "archives"),
+	})
+	require.NoError(t, err)
+	t.Cleanup(callLogSvc.Shutdown)
+
+	var seenArgs map[string]any
+	upstream := mcpserver.NewMCPServer("Upstream", "0.1.0", mcpserver.WithToolCapabilities(true))
+	upstream.AddTool(
+		mcp.NewTool("create_issue", mcp.WithString("description")),
+		func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			seenArgs = request.GetArguments()
+			return mcp.NewToolResultText("created"), nil
+		},
+	)
+
+	httpServer := newUpstreamStreamableHTTPServer(t, upstream)
+	defer httpServer.Close()
+
+	srv := createStreamableHTTPTestServer(t, "jira", httpServer.URL)
+	require.NoError(t, db.Create(srv).Error)
+
+	service := &MCPService{
+		db:                         db,
+		metrics:                    telemetry.NewNoopCustomMetrics(),
+		mcpServerInitReqTimeoutSec: 5,
+		callLogService:             callLogSvc,
+	}
+
+	// 1. Eager mode strips __description before forwarding and persists it in Call Logs,
+	// while keeping the upstream's own `description` argument intact.
+	origArgs := map[string]any{
+		"description":           "Upstream issue body",
+		ExplainDescriptionParam: "创建一条测试工单",
+	}
+	req := mcp.CallToolRequest{}
+	req.Params.Name = "jira__create_issue"
+	req.Params.Arguments = origArgs
+
+	res, err := service.MCPProxyToolCallHandler(context.WithValue(context.Background(), "mode", model.ModeDev), req)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.Equal(t, "Upstream issue body", seenArgs["description"])
+	assert.NotContains(t, seenArgs, ExplainDescriptionParam)
+	// Caller's original map must not be mutated.
+	assert.Contains(t, origArgs, ExplainDescriptionParam)
+
+	logs, err := callLogSvc.QueryHotLogs(calllog.LogQuery{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, logs.Items, 1)
+	assert.Equal(t, "创建一条测试工单", logs.Items[0].Description)
+
+	// 2. Discovery mode does not touch upstream arguments even if __description is present.
+	seenArgs = nil
+	discReq := mcp.CallToolRequest{}
+	discReq.Params.Name = "jira__create_issue"
+	discReq.Params.Arguments = map[string]any{
+		"description":           "Upstream body",
+		ExplainDescriptionParam: "literal-upstream-value",
+	}
+	discCtx := calllog.WithCallKind(context.WithValue(context.Background(), "mode", model.ModeDev), "discovery")
+	res, err = service.MCPProxyToolCallHandler(discCtx, discReq)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.Equal(t, "literal-upstream-value", seenArgs[ExplainDescriptionParam])
 }

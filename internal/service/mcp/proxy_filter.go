@@ -16,7 +16,7 @@ func ProxyToolFilter(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
 	}
 	if !model.IsEnterpriseMode(serverMode) {
 		// In non-enterprise mode, there are no access restrictions, so return all tools
-		return tools
+		return applyEagerExplainToolFilter(ctx, tools)
 	}
 
 	c, ok := ctx.Value("client").(*model.McpClient)
@@ -43,5 +43,5 @@ func ProxyToolFilter(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
 		}
 	}
 
-	return filteredTools
+	return applyEagerExplainToolFilter(ctx, filteredTools)
 }
